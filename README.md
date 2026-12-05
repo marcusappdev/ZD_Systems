@@ -219,8 +219,8 @@ lines). So two tills, or a till that was offline, can never lose each other's sa
 (T1-261206-001). Sales made offline wait on the computer and are sent in order, like everything else.
 
 **Prices** include GST (10%), costs exclude it, as in MYOB. Money is worked in toea, so totals never drift. Only the
-roles in `DISCOUNT_ROLES` (Admin) can change a price or give a discount at the till. Fill in the shop's address,
-phone and **TIN** in `ZD_SHOP` before the first real receipt - they print on every tax invoice.
+roles in `DISCOUNT_ROLES` (Admin) can change a price or give a discount at the till. The shop's name, address, phone,
+**TIN** and GST number in `ZD_SHOP` print on every tax invoice (taken from ZD's own letterhead).
 
 **Receipt printer (80mm):** in the print window choose the receipt printer, *Margins: None*, headers and footers off.
 

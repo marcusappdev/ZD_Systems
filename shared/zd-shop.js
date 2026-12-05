@@ -30,7 +30,7 @@
    ===================================================================== */
 
 const SHOP_CFG = Object.assign({
-  NAME: "ZD Systems", ADDRESS: "", PHONE: "", EMAIL: "", TIN: "", FOOTER: "Thank you for your business",
+  NAME: "ZD Systems", LEGAL: "", ADDRESS: "", PHONE: "", EMAIL: "", TIN: "", GST_NO: "", FOOTER: "Thank you for your business",
   GST_RATE: 0.10,
   PAY_METHODS: ["Cash", "EFTPOS", "Bank transfer", "Cheque"],
   CONTROL_BY_DEPT: { Firearms: "Firearm", Ammo: "Licence", Magazine: "Licence" },
@@ -502,7 +502,7 @@ const A4_CSS = `@page{size:A4;margin:14mm}body{margin:0;font:12px/1.45 "Segoe UI
   .sum{width:45%;margin:12px 0 0 auto}.sum td{padding:4px 6px}.sum .g td{font-size:16px;font-weight:800;border-top:2px solid #000}.ft{margin-top:26px;font-size:11px;color:#333}`;
 function receiptHtml(s, kind) {
   const C = SHOP_CFG, ls = saleLines(s), pays = salePays(s), refund = s.SaleStatus === "Refund", orig = refund ? SHOP.sales.find(x => x.ClientRef === s.RefundOf) : null;
-  const head = [C.ADDRESS, C.PHONE && "Phone " + C.PHONE, C.EMAIL, C.TIN && "TIN " + C.TIN].filter(Boolean);
+  const head = [C.LEGAL, ...String(C.ADDRESS || "").split(" · "), C.PHONE && "Phone " + C.PHONE, C.EMAIL, [C.TIN && "TIN " + C.TIN, C.GST_NO && "GST " + C.GST_NO].filter(Boolean).join(" · ")].filter(Boolean);
   const title = refund ? "REFUND" : "TAX INVOICE";
   const gunLine = l => l.serial ? `Serial no ${esc(l.serial)}${l.ptbNo ? " · Permit to Buy " + esc(l.ptbNo) : ""}` : "";
   if (kind === "80") return `<div class="rc"><div class="c b big">${esc(C.NAME)}</div>${head.map(x => `<div class="c sm">${esc(x)}</div>`).join("")}

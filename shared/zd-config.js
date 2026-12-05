@@ -114,8 +114,8 @@ const ZD_RULES = {
 
 /* =====================================================================
    Shop (point of sale, shared/zd-shop.js)
-     NAME .. TIN       - printed at the top of every receipt / tax invoice
-                         (TIN: ZD's IRC tax number - fill in before go-live)
+     NAME .. GST_NO    - printed at the top of every receipt / tax invoice
+                         (from ZD's own quotation / proforma invoice letterhead)
      FOOTER            - last line of the receipt
      GST_RATE          - prices are GST-inclusive, as in MYOB
      PAY_METHODS       - the payment buttons at the till
@@ -131,10 +131,12 @@ const ZD_RULES = {
    ===================================================================== */
 const ZD_SHOP = {
   NAME:    "ZD Systems",
-  ADDRESS: "",
-  PHONE:   "",
-  EMAIL:   "",
-  TIN:     "",
+  LEGAL:   "Kargo-Nau Limited",          // the company trading as ZD Systems
+  ADDRESS: "Sec 64 Lot 11 Gabaka St, Gordons, Port Moresby · PO Box 6669, Boroko, NCD 111",
+  PHONE:   "(+675) 325 4665",
+  EMAIL:   "zdsystems@zd.com.pg",
+  TIN:     "500002542",
+  GST_NO:  "5622",                       // GST registration no, printed beside the TIN
   FOOTER:  "Thank you for your business",
   GST_RATE: 0.10,
   PAY_METHODS: ["Cash", "EFTPOS", "Bank transfer", "Cheque"],
