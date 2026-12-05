@@ -111,3 +111,48 @@ const ZD_RULES = {
   LICENCE_YEARS:       1,
   AUTO_READ:           true
 };
+
+/* =====================================================================
+   Shop (point of sale, shared/zd-shop.js)
+     NAME .. GST_NO    - printed at the top of every receipt / tax invoice
+                         (from ZD's own quotation / proforma invoice letterhead)
+     FOOTER            - last line of the receipt
+     GST_RATE          - prices are GST-inclusive, as in MYOB
+     PAY_METHODS       - the payment buttons at the till
+     CONTROL_BY_DEPT   - departments whose items need a licence holder:
+                           "Firearm" = holder + serial no + Permit to Buy
+                           "Licence" = holder with a current licence
+                         (an item can override this on its own record)
+     SERVICE_DEPTS     - departments with no stock (fees, services)
+     LICENCE_RULE      - "block" = no current licence, no sale of ammunition
+                         or magazines; "warn" = show a warning only
+     FIREARM_NEEDS_PTB - a firearm can't be sold without the PTB number
+     DISCOUNT_ROLES    - who may change a price or give a discount at the till
+     QUOTE_VALID_DAYS / INVOICE_DUE_DAYS / XERO - quotations, invoices, Xero export
+   ===================================================================== */
+const ZD_SHOP = {
+  NAME:    "ZD Systems",
+  LEGAL:   "Kargo-Nau Limited",          // the company trading as ZD Systems
+  ADDRESS: "Sec 64 Lot 11 Gabaka St, Gordons, Port Moresby · PO Box 6669, Boroko, NCD 111",
+  PHONE:   "(+675) 325 4665",
+  EMAIL:   "zdsystems@zd.com.pg",
+  TIN:     "500002542",
+  GST_NO:  "5622",                       // GST registration no, printed beside the TIN
+  FOOTER:  "Thank you for your business",
+  GST_RATE: 0.10,
+  PAY_METHODS: ["Cash", "EFTPOS", "Bank transfer", "Cheque"],
+  CONTROL_BY_DEPT: { Firearms: "Firearm", Ammo: "Licence", Magazine: "Licence" },
+  SERVICE_DEPTS: ["Service 01", "ID"],
+  LICENCE_RULE: "block",
+  FIREARM_NEEDS_PTB: true,
+  DISCOUNT_ROLES: ["Admin"],
+  QUOTE_VALID_DAYS: 30,                  // "Valid for" on quotations
+  INVOICE_DUE_DAYS: 7,                   // due date on invoices
+  // Xero export (draft invoices from a CSV, the same columns as PSP HUB). Check these against ZD's Xero.
+  //   ACCOUNT_CODE - sales account in ZD's chart of accounts     TAX_GST / TAX_NONE - Xero's tax type names
+  //   AMOUNTS      - "Inclusive" (choose "Tax inclusive" when importing) or "Exclusive"
+  //   CASH_CONTACT - the Xero contact each day's till takings go to
+  //   TRACKING_NAME / TRACKING_OPTION - a tracking category, or "" for none
+  XERO: { ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
+          CASH_CONTACT: "Cash Sales", TRACKING_NAME: "", TRACKING_OPTION: "" }
+};

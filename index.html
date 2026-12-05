@@ -6,7 +6,7 @@
 <title>ZD Systems - Firearms Licensing</title>
 <meta name="theme-color" content="#18222e">
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.28.1/lib/msal-browser.min.js"></script>
-<link rel="stylesheet" href="shared/zd.css?v=20261125b">
+<link rel="stylesheet" href="shared/zd.css?v=20261206">
 </head>
 <body>
 <header id="hdr" hidden>
@@ -50,7 +50,7 @@
   <div class="df"><button type="button" class="btn" id="askNo">Cancel</button><button type="button" class="btn primary" id="askYes">OK</button></div></dialog>
 <div id="toast"></div>
 
-<script src="shared/zd-config.js?v=20261122b"></script>
+<script src="shared/zd-config.js?v=20261206b"></script>
 <script src="shared/zd-card.js?v=20261112"></script>
 <script src="shared/zd-core.js?v=20261122"></script>
 <script>
@@ -58,6 +58,7 @@
    ZD Licensing - firearms licence register and ID cards
    Screens: Register · Licence (details, photo, card, firearms, history)
             · Find by face · Backgrounds (Admin) · Staff (Admin) · Settings
+            · Shop - the point of sale (shared/zd-shop.js)
    Roles come from the Staff list (HubRole): Admin, Officer, Viewer.
    The role only decides which screens open - SharePoint permissions on
    the lists (the OFFICE_GROUP) still decide who can read or change data.
@@ -435,7 +436,7 @@ function logActivity(action, h, l, details = "") {
 
 /* ---------------- header, routing ---------------- */
 const NAV = [
-  ["", "Licence Holders", () => true], ["firearms", "Licensed Firearms", () => true], ["capture", "Back-capture", canEdit], ["reports", "Reports", () => true],
+  ["", "Licence Holders", () => true], ["firearms", "Licensed Firearms", () => true], ["capture", "Back-capture", canEdit], ["reports", "Reports", () => true], ["shop", "Shop", () => true],
   ["backgrounds", "Card Backgrounds", isAdmin], ["codes", "Codes", isAdmin], ["staff", "Staff", isAdmin], ["settings", "Settings", () => true]];
 function renderNav() {
   $("#logo").innerHTML = `${esc(String(BRAND.COMPANY).toUpperCase())}${DEMO ? "<small>demo</small>" : ""}`;
@@ -480,6 +481,8 @@ function route(quiet) {
     ? [...new FormData($("#mainForm"))] : null;
   // Back-capture: a background sync finishing mustn't redraw the scan the operator is typing up
   if (quiet && next === "capture" && S.route === "capture" && S.dirty) return;
+  // Shop: a background sync finishing mustn't redraw the till under the cashier (zd-shop.js decides)
+  if (quiet && next === "shop" && S.route === "shop" && param === S.param) return shopQuiet();
   scrubFields();                                        // before the page is redrawn: see scrubFields
   if (!quiet || next !== S.route || param !== S.param) S.dirty = false;
   S.route = next; S.param = param; S.sub = decodeURIComponent(parts[2] || ""); S.paste = null;
@@ -489,11 +492,11 @@ function route(quiet) {
     markDirty(); f.dispatchEvent(new Event("input"));
   });
   if (S.mobile) return mobileRoute(next, param);
-  const allowed = { "": true, reports: true, capture: canEdit(), firearms: true, holders: true, holder: true, licence: true, newholder: canEdit(), newlicence: canEdit(), face: canEdit(), backgrounds: isAdmin(), codes: isAdmin(), staff: isAdmin(), settings: true };
+  const allowed = { "": true, reports: true, capture: canEdit(), firearms: true, holders: true, holder: true, licence: true, newholder: canEdit(), newlicence: canEdit(), face: canEdit(), backgrounds: isAdmin(), codes: isAdmin(), staff: isAdmin(), settings: true, shop: true };
   if (!allowed[next]) { location.hash = "#/"; return; }
   renderNav();
   ({ "": pageHolders, firearms: pageRegister, holders: pageHolders, holder: pageHolder, newholder: pageHolder, licence: pageLicence, newlicence: pageLicence,
-     face: pageFace, reports: pageReports, capture: () => pageCapture(), backgrounds: pageBackgrounds, codes: pageCodes, staff: pageStaff, settings: pageSettings })[next]();
+     face: pageFace, reports: pageReports, capture: () => pageCapture(), shop: () => pageShop(), backgrounds: pageBackgrounds, codes: pageCodes, staff: pageStaff, settings: pageSettings })[next]();
 }
 function banners() {
   let h = "";
@@ -817,6 +820,14 @@ async function pageLicence() {
   const theNo = licNoFor(h, type) || (existing ? l.Title : "");   // the holder's number; an old licence keeps its own until the holder has one
   if (isNew && !h.LicenceNo) { $("#main").innerHTML = banners() + `<div class="card empty">${esc(fullName(h))} has no licence number yet. Enter it on the holder first -
     every licence ${isCompany(h) ? "of the company shows it, with C or LC in front" : "they hold shows it"}.<div style="margin-top:12px"><a class="btn primary" href="#/holder/${encodeURIComponent(h.ClientRef)}">Open ${isCompany(h) ? "company" : "holder"}</a></div></div>`; return; }
+  // came from a firearm sold in the Shop: the firearm, the permit and the receipt are filled in
+  // (kept until the holder has a licence number and this form can open)
+  const sold = isNew && !ltc && S.shopGun?.holder === h.ClientRef ? S.shopGun : null;
+  if (sold) {
+    S.shopGun = null;
+    for (const [k, v] of Object.entries(sold)) if (k !== "holder" && v) l[k] = v;
+    S.dirty = true;
+  }
   const ro = !canEdit(), dis = ro ? "disabled" : "";
   const opt = (arr, v) => [...new Set([...(arr || []), ...(v ? [v] : [])])].map(o => `<option ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("");
   // back-of-card artwork is never offered on its own; it goes with its front
@@ -2027,5 +2038,6 @@ async function openSyncPanel() {
 }
 </script>
 <script src="shared/zd-capture.js?v=20261125b"></script>
+<script src="shared/zd-shop.js?v=20261206b"></script>
 </body>
 </html>

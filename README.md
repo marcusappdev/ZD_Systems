@@ -18,6 +18,7 @@ Graph, and a small AWS Lambda using Amazon Rekognition for faces.
 | `index.html` | The app |
 | `shared/zd-config.js` | **The only file that changes between tenants**: client ID, tenant, site, names, choices, rules |
 | `shared/zd-core.js` | Sign-in, SharePoint, the offline queue, the face service |
+| `shared/zd-shop.js` | The Shop: a basic point of sale (till, items, stock, sales, reports, MYOB import) |
 | `shared/zd-card.js` | Card drawing and printing (300 dpi, backgrounds always fill the card) |
 | `sw.js` | Lets the app open with no internet |
 | `aws/zd-face-api/` | The face service (AWS Lambda). Not served by GitHub Pages |
@@ -190,6 +191,40 @@ Concept-RPYC-POC account. It fills the form; the person checks each value and no
 until **Save**. The fields and instructions live in the app (`capReadRequest` in
 `shared/zd-capture.js`); the stack is generic. Off until `ZD_READ_API` is set and
 `ZD_RULES.AUTO_READ` is `true` - see [aws/zd-reader/README.md](aws/zd-reader/README.md).
+
+## Shop (point of sale)
+
+**Shop** in the menu. It replaces MYOB RetailManager for the shop; the accounts are in Xero, which takes the shop's invoices and takings as draft invoices.
+
+| Tab | Who | What |
+|---|---|---|
+| Till | Admin, Officer | Scan a barcode (or type to search), choose the customer, **Pay** (F9): cash, EFTPOS, bank transfer, cheque, or a split. Change is worked out. Prints an 80mm till slip or an A4 tax invoice |
+| Quotes & invoices | Admin, Officer | Quotations and invoices in ZD's own layout and numbering (20201013-1). A line can be a **package**: one price with included items (pistol + ammunition + holster + case). *Make it an invoice* turns a quotation into a proforma invoice; *Take payment* puts the invoice on the till, where the licence checks, serial numbers and stock work as for any sale, and it then prints as a tax invoice. Terms and bank details are set in the app (kept in SharePoint, not in this public repo) |
+| Items | everyone (Admin edits) | The item list with stock on hand; low stock / none in stock / licence filters; adjust stock |
+| Stock | Admin | Receive a delivery, stock take (print a blind count sheet, type the counts, post the differences), recent movements |
+| Sales | everyone (Admin refunds) | Receipts by date: view, reprint 80mm or A4, refund (back on the shelf or not) |
+| Reports | everyone | Takings (by payment, department, staff, till), sales by item (margin for Admin), stock on hand, low stock, **firearms & ammunition sold** |
+| Xero export | Admin | A CSV of draft invoices for Xero with the same columns as PSP HUB: each invoice line, plus each day's till takings as one invoice to *Cash Sales* (POS-date, by department). Sales that paid an invoice are left out of the takings because the invoice itself goes. In Xero: Sales → Invoices → Import, **Tax inclusive**. Exported invoices and days are marked so they're not sent twice. Account code and tax types: `ZD_SHOP.XERO` |
+| Import items | Admin | Loads the item export from MYOB RetailManager (`Stock*.txt`), matched by barcode |
+
+**Licence checks at the till.** Items in the *Firearms* department need a licence holder from the register,
+the firearm's **serial number** and the **Permit to Buy** number. *Ammo* and *Magazine* items need a holder with a
+**current** licence (active or expiring); otherwise the sale is stopped. Departments and rules are in `ZD_SHOP` in
+`shared/zd-config.js`; an item can override its department on its own record. After a firearm sale, **Create licence**
+opens a new licence for the buyer with the firearm, permit and receipt filled in.
+
+**How stock is kept.** Nothing is overwritten: stock on hand = the item's opening quantity + deliveries and
+adjustments (`ZD_StockMoves`) − sales + refunds put back on the shelf (`ZD_Sales`, one row per receipt, with its
+lines). So two tills, or a till that was offline, can never lose each other's sales.
+
+**Each computer is a till** with its own code (T1, T2 …) set under *Till settings*; it starts every receipt number
+(T1-261206-001). Sales made offline wait on the computer and are sent in order, like everything else.
+
+**Prices** include GST (10%), costs exclude it, as in MYOB. Money is worked in toea, so totals never drift. Only the
+roles in `DISCOUNT_ROLES` (Admin) can change a price or give a discount at the till. The shop's name, address, phone,
+**TIN** and GST number in `ZD_SHOP` print on every tax invoice (taken from ZD's own letterhead).
+
+**Receipt printer (80mm):** in the print window choose the receipt printer, *Margins: None*, headers and footers off.
 
 ## Moving to ZD Systems' own SharePoint
 

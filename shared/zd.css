@@ -299,3 +299,41 @@ table.rows th:last-child{border-radius:0 var(--r) var(--r) 0}
 table.rows tbody tr:nth-child(even) td{background:var(--surface)}
 table.rows tbody tr.go:hover td{background:var(--surface2)}
 .card.rowlist>.empty{background:var(--surface);border:1px solid #cfd5dd;border-radius:var(--r)}
+
+/* ---------- shop (point of sale, zd-shop.js) ---------- */
+.r,th.r{text-align:right}
+.center{text-align:center}
+.card.scancard{overflow:visible}
+.till{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;align-items:start}
+@media (max-width:1050px){.till{grid-template-columns:1fr}}
+.scanwrap{position:relative}
+input.scan{font-size:18px;padding:11px 14px}
+.sugg{position:absolute;left:0;right:0;top:100%;margin-top:4px;background:#fff;border:1px solid var(--field);border-radius:8px;box-shadow:var(--shadow);z-index:20;max-height:440px;overflow:auto}
+.sugg .si{display:flex;gap:12px;align-items:center;padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--line)}
+.sugg .si.on,.sugg .si:hover{background:var(--info-bg)}
+table.cart td{vertical-align:top}
+input.qty{width:76px;text-align:right}
+input.money{text-align:right;width:110px}
+input.money.big{font-size:22px;font-weight:700;width:100%}
+table.cart tr.sub td{background:#fbf6ea !important;padding-top:2px}
+.gunrow label{margin-bottom:4px}
+.totals .row{display:flex;justify-content:space-between;padding:3px 0}
+.totals .grand{font-size:28px;font-weight:800;border-top:2px solid var(--brand);margin-top:6px;padding-top:8px}
+.btn.pay{width:100%;font-size:20px;padding:14px;margin-top:12px}
+.checks{margin:0 0 10px;padding:0;list-style:none}
+.checks li{padding:7px 10px;border-radius:7px;margin-bottom:6px;font-size:13px}
+.checks li.block{background:var(--bad-bg);color:var(--bad);font-weight:600}.checks li.warn{background:var(--warn-bg);color:var(--warn)}
+.cust{display:flex;gap:10px;align-items:center}
+.picklist{display:flex;flex-direction:column;gap:4px;margin:-6px 0 12px}
+.picklist .pick{text-align:left;background:var(--surface2);border:1px solid var(--line);border-radius:7px;padding:7px 10px;cursor:pointer}
+.picklist .pick:hover{background:var(--info-bg)}
+.paytot{display:flex;justify-content:space-between;align-items:baseline;font-size:18px;margin-bottom:12px}.paytot b{font-size:30px}
+.paysum{background:var(--surface2);border-radius:8px;padding:10px 12px;margin:10px 0;font-size:15px}
+.paysum .row{display:flex;justify-content:space-between}
+label.chip{display:inline-flex;margin:0}
+.change{font-size:46px;font-weight:800;text-align:center;color:var(--ok);margin-bottom:12px}
+iframe.rcview{width:100%;height:58vh;border:1px solid var(--line);border-radius:8px;background:#fff}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-bottom:14px}
+.tile{background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:12px;color:var(--muted)}
+.tile b{display:block;font-size:20px;color:var(--text)}
+.progress{height:10px;background:var(--grey-bg);border-radius:5px;overflow:hidden;margin:10px 0 4px}.progress i{display:block;height:100%;background:var(--accent);transition:width .2s}
