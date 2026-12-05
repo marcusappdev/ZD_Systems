@@ -111,3 +111,36 @@ const ZD_RULES = {
   LICENCE_YEARS:       1,
   AUTO_READ:           true
 };
+
+/* =====================================================================
+   Shop (point of sale, shared/zd-shop.js)
+     NAME .. TIN       - printed at the top of every receipt / tax invoice
+                         (TIN: ZD's IRC tax number - fill in before go-live)
+     FOOTER            - last line of the receipt
+     GST_RATE          - prices are GST-inclusive, as in MYOB
+     PAY_METHODS       - the payment buttons at the till
+     CONTROL_BY_DEPT   - departments whose items need a licence holder:
+                           "Firearm" = holder + serial no + Permit to Buy
+                           "Licence" = holder with a current licence
+                         (an item can override this on its own record)
+     SERVICE_DEPTS     - departments with no stock (fees, services)
+     LICENCE_RULE      - "block" = no current licence, no sale of ammunition
+                         or magazines; "warn" = show a warning only
+     FIREARM_NEEDS_PTB - a firearm can't be sold without the PTB number
+     DISCOUNT_ROLES    - who may change a price or give a discount at the till
+   ===================================================================== */
+const ZD_SHOP = {
+  NAME:    "ZD Systems",
+  ADDRESS: "",
+  PHONE:   "",
+  EMAIL:   "",
+  TIN:     "",
+  FOOTER:  "Thank you for your business",
+  GST_RATE: 0.10,
+  PAY_METHODS: ["Cash", "EFTPOS", "Bank transfer", "Cheque"],
+  CONTROL_BY_DEPT: { Firearms: "Firearm", Ammo: "Licence", Magazine: "Licence" },
+  SERVICE_DEPTS: ["Service 01", "ID"],
+  LICENCE_RULE: "block",
+  FIREARM_NEEDS_PTB: true,
+  DISCOUNT_ROLES: ["Admin"]
+};

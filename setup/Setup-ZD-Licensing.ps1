@@ -4,7 +4,8 @@
 #  WHAT IT DOES (it pauses before each step - press Enter to go on):
 #    1. Creates the site /sites/ZD_POC (private, no Microsoft 365 group)
 #       - skipped if it exists
-#    2. Creates the lists:  ZD_Holders, ZD_Licences, ZD_Firearms (old), ZD_Staff, ZD_Activity, ZD_Codes
+#    2. Creates the lists:  ZD_Holders, ZD_Licences, ZD_Firearms (old), ZD_Staff, ZD_Activity, ZD_Codes,
+#       and for the Shop (point of sale): ZD_Items, ZD_Sales, ZD_StockMoves
 #    3. Creates the libraries:  ZD_LicencePhotos, ZD_CardBackgrounds, ZD_Documents
 #    4. Creates the SharePoint group "ZD Licensing Office" with Edit rights
 #       and adds you to it
@@ -83,7 +84,7 @@ function Set-TitleName($list, $label) {
 }
 
 # ---------------------------------------------------------------------
-Pause-Step "STEP 2 of 4 - Create the lists ${Prefix}Holders, ${Prefix}Licences, ${Prefix}Firearms, ${Prefix}Staff, ${Prefix}Activity, ${Prefix}Codes"
+Pause-Step "STEP 2 of 4 - Create the lists ${Prefix}Holders, ${Prefix}Licences, ${Prefix}Firearms, ${Prefix}Staff, ${Prefix}Activity, ${Prefix}Codes and the Shop lists"
 # Dates are stored as plain text YYYY-MM-DD (no time-zone shift), like the other Hubs.
 
 # Licence holders - a person, or a company (with its owner / CEO). Photo and face record belong here.
@@ -152,6 +153,41 @@ Ensure-Field $A "LicenceRef" "Text" -Indexed
 Ensure-Field $A "HolderRef" "Text" -Indexed
 Ensure-Field $A "ClientRef" "Text" -Indexed
 Ensure-Field $A "ActivityAt" "Text" -Indexed     # the Reports activity log searches by date
+
+# ---- Shop (point of sale) ----
+# Items: one row per item. Sell includes GST, Cost excludes it (as in MYOB).
+# OpeningQty = stock when the item was loaded; stock on hand is worked out from it,
+# the stock movements and the sales, so nothing is ever overwritten.
+$IT = "${Prefix}Items"
+Ensure-List $IT "GenericList" "Shop items - one row per item (ZD Shop point of sale)"
+Set-TitleName $IT "Description"
+foreach ($c in "Department","Category1","Brand","TypeCode","TaxCode","Control","Service","TrackSerial","Inactive","OpeningDate") { Ensure-Field $IT $c "Text" }
+foreach ($c in "Sell","Cost","MinQty","OpeningQty") { Ensure-Field $IT $c "Number" }
+Ensure-Field $IT "ExtendedDesc" "Note"
+Ensure-Field $IT "Barcode" "Text" -Indexed
+Ensure-Field $IT "ClientRef" "Text" -Indexed
+
+# Sales and refunds: one row each. The lines and payments are kept on the row (as JSON).
+$SA = "${Prefix}Sales"
+Ensure-List $SA "GenericList" "Shop sales and refunds - one row per receipt (ZD Shop point of sale)"
+Set-TitleName $SA "Receipt no"
+foreach ($c in "SaleTime","SoldBy","Till","CustomerName","CustomerPhone","LicenceNo","PayMethod","SaleStatus") { Ensure-Field $SA $c "Text" }
+foreach ($c in "ItemCount","Total","GST","Discount","Change") { Ensure-Field $SA $c "Number" }
+foreach ($c in "Lines","Payments","Notes") { Ensure-Field $SA $c "Note" }
+Ensure-Field $SA "SaleDate" "Text" -Indexed      # the Sales screen and reports search by date
+Ensure-Field $SA "HolderRef" "Text" -Indexed
+Ensure-Field $SA "RefundOf" "Text" -Indexed
+Ensure-Field $SA "ClientRef" "Text" -Indexed
+
+# Stock movements: deliveries received, adjustments and stock-take corrections (+ adds, - removes)
+$SM = "${Prefix}StockMoves"
+Ensure-List $SM "GenericList" "Shop stock movements - deliveries, adjustments, stock takes (ZD Shop point of sale)"
+Set-TitleName $SM "Movement"
+foreach ($c in "Barcode","ItemName","MoveDate","MovedBy","Reference") { Ensure-Field $SM $c "Text" }
+foreach ($c in "Qty","UnitCost") { Ensure-Field $SM $c "Number" }
+Ensure-Field $SM "Reason" "Note"
+Ensure-Field $SM "ItemRef" "Text" -Indexed
+Ensure-Field $SM "ClientRef" "Text" -Indexed
 
 # ---------------------------------------------------------------------
 Pause-Step "STEP 3 of 4 - Create the libraries ${Prefix}LicencePhotos, ${Prefix}CardBackgrounds and ${Prefix}Documents"
