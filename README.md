@@ -194,15 +194,17 @@ until **Save**. The fields and instructions live in the app (`capReadRequest` in
 
 ## Shop (point of sale)
 
-**Shop** in the menu. It replaces MYOB RetailManager for the shop; MYOB stays for the accounts.
+**Shop** in the menu. It replaces MYOB RetailManager for the shop; the accounts are in Xero, which takes the shop's invoices and takings as draft invoices.
 
 | Tab | Who | What |
 |---|---|---|
 | Till | Admin, Officer | Scan a barcode (or type to search), choose the customer, **Pay** (F9): cash, EFTPOS, bank transfer, cheque, or a split. Change is worked out. Prints an 80mm till slip or an A4 tax invoice |
+| Quotes & invoices | Admin, Officer | Quotations and invoices in ZD's own layout and numbering (20201013-1). A line can be a **package**: one price with included items (pistol + ammunition + holster + case). *Make it an invoice* turns a quotation into a proforma invoice; *Take payment* puts the invoice on the till, where the licence checks, serial numbers and stock work as for any sale, and it then prints as a tax invoice. Terms and bank details are set in the app (kept in SharePoint, not in this public repo) |
 | Items | everyone (Admin edits) | The item list with stock on hand; low stock / none in stock / licence filters; adjust stock |
 | Stock | Admin | Receive a delivery, stock take (print a blind count sheet, type the counts, post the differences), recent movements |
 | Sales | everyone (Admin refunds) | Receipts by date: view, reprint 80mm or A4, refund (back on the shelf or not) |
 | Reports | everyone | Takings (by payment, department, staff, till), sales by item (margin for Admin), stock on hand, low stock, **firearms & ammunition sold** |
+| Xero export | Admin | A CSV of draft invoices for Xero with the same columns as PSP HUB: each invoice line, plus each day's till takings as one invoice to *Cash Sales* (POS-date, by department). Sales that paid an invoice are left out of the takings because the invoice itself goes. In Xero: Sales → Invoices → Import, **Tax inclusive**. Exported invoices and days are marked so they're not sent twice. Account code and tax types: `ZD_SHOP.XERO` |
 | Import items | Admin | Loads the item export from MYOB RetailManager (`Stock*.txt`), matched by barcode |
 
 **Licence checks at the till.** Items in the *Firearms* department need a licence holder from the register,

@@ -8,8 +8,9 @@ const vm = require("node:vm");
 // zd-shop.js is a browser script; load it into a sandbox and pick out what we test.
 const ctx = vm.createContext({});
 vm.runInContext(fs.readFileSync(__dirname + "/../shared/zd-shop.js", "utf8") +
-  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG });", ctx);
-const { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan } = ctx;
+  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG, nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD });", ctx);
+const { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan,
+  nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD } = ctx;
 
 test("money is kept in toea and shown as kina", () => {
   assert.equal(toT("1,234.50"), 123450);
@@ -136,4 +137,59 @@ test("the real export from 21 Nov 2026 reads cleanly (if present)", () => {
   assert.equal(rows.length, 606);
   assert.equal(plan.add.length + plan.skip.length, 606);
   assert.equal(plan.skip.length, 0);
+});
+
+/* ---------------- quotations, invoices, Xero ---------------- */
+// The quotation in ZD's own PDF (13 Oct 2020): one pistol package at K35,000 with ammunition, holster and case included
+const PACKAGE = { item: "hp77b", barcode: "777777777", desc: "Norinco (SIG 226) Semi-Auto Pistol, Calibre 9mm, Capacity 15 rds", qty: 1, price: 35000, taxed: true,
+  includes: [{ item: "sb9", desc: "S&B 9MM FMJ Cartridge, 50 rds per pack", qty: 2 }, { item: "hol", desc: "BagMaster Universal Inside-the-Pant Holster", qty: 1 }] };
+
+test("ZD's numbering: the date and the number of the day, quotes and invoices apart", () => {
+  const docs = [{ Kind: "Quote", Title: "20201013-1" }, { Kind: "Quote", Title: "20201013-2" }, { Kind: "Invoice", Title: "20201013-1" }, { Kind: "Quote", Title: "20201012-9" }];
+  assert.equal(nextDocNumber(docs, "Quote", "2020-10-13"), "20201013-3");
+  assert.equal(nextDocNumber(docs, "Invoice", "2020-10-13"), "20201013-2");
+  assert.equal(nextDocNumber(docs, "Invoice", "2020-10-19"), "20201019-1");
+});
+
+test("a package has one price and lists what it includes", () => {
+  const t = docTotals([PACKAGE]);
+  assert.equal(t.totalT, 3500000); assert.equal(t.gstT, 318182);
+  assert.equal(docLineText(PACKAGE), "Norinco (SIG 226) Semi-Auto Pistol, Calibre 9mm, Capacity 15 rds - includes 2 × S&B 9MM FMJ Cartridge, 50 rds per pack, 1 × BagMaster Universal Inside-the-Pant Holster");
+});
+
+test("Xero amounts: inclusive keeps ZD's prices exact; uneven quantities go as one line", () => {
+  assert.equal(JSON.stringify(xeroAmounts(3500000, 1, true, 0.1, "Inclusive")), JSON.stringify({ qty: 1, unitT: 3500000, taxT: 318182, folded: false }));
+  assert.equal(xeroAmounts(3500000, 1, true, 0.1, "Exclusive").unitT, 3181818);
+  const odd = xeroAmounts(1000, 7, true, 0.1, "Exclusive");    // K10.00 incl -> K9.09 excl does not split into 7
+  assert.equal(odd.qty, 1); assert.equal(odd.folded, true);
+  assert.equal(xeroAmounts(44000, 1, false, 0.1, "Inclusive").taxT, 0);
+});
+
+test("the Xero CSV has PSP HUB's columns and one row per invoice line", () => {
+  const inv = { Kind: "Invoice", Title: "20201019-1", CustomerName: "Ivalisa Investments", Email: "a@b.pg", Address: "PO Box 684\nPort Moresby NCD 121", DocDate: "2020-10-19", DueDate: "2020-10-26",
+    FromNo: "20201013-1", Lines: JSON.stringify([PACKAGE, { item: "", desc: "Bond fee, refundable", qty: 1, price: 440, taxed: false }]) };
+  const rows = xeroRows([inv], [], ctx.SHOP_CFG);
+  assert.equal(rows.length, 2);
+  const r = Object.fromEntries(XERO_HEAD.map((h, i) => [h, rows[0][i]]));
+  assert.equal(r.ContactName, "Ivalisa Investments"); assert.equal(r.InvoiceNumber, "20201019-1"); assert.equal(r.Reference, "Quotation 20201013-1");
+  assert.equal(r.POAddressLine1, "PO Box 684"); assert.equal(r.POCity, "Port Moresby NCD 121");
+  assert.equal(r.UnitAmount, "35000.00"); assert.equal(r.TaxAmount, "3181.82"); assert.equal(r.TaxType, "Tax on Sales"); assert.equal(r.AccountCode, "200"); assert.equal(r.Currency, "PGK");
+  assert.equal(rows[1][XERO_HEAD.indexOf("TaxType")], "Zero Rated");
+  const csv = xeroCsv(rows);
+  assert.ok(csv.startsWith("ContactName,EmailAddress,POAddressLine1,"));   // no byte-order mark
+  assert.match(csv, /"Norinco \(SIG 226\) Semi-Auto Pistol, Calibre 9mm/);
+});
+
+test("till takings go to Xero by day and department, without sales that paid an invoice", () => {
+  const sales = [
+    { SaleDate: "2026-12-06", SaleStatus: "Completed", Lines: JSON.stringify([{ dept: "Ammo", taxed: true, amount: 187 }, { dept: "Service 01", taxed: false, amount: 440 }]) },
+    { SaleDate: "2026-12-06", SaleStatus: "Refund", Lines: JSON.stringify([{ dept: "Ammo", taxed: true, amount: -22 }]) },
+    { SaleDate: "2026-12-06", SaleStatus: "Completed", SourceRef: "inv1", Lines: JSON.stringify([{ dept: "Firearms", taxed: true, amount: 35000 }]) },
+    { SaleDate: "2026-12-07", SaleStatus: "Completed", Lines: JSON.stringify([{ dept: "Ammo", taxed: true, amount: 99 }]) }];
+  const lines = tillDayLines(sales, "2026-12-06");
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].dept, "Ammo"); assert.equal(lines[0].amountT, 16500);
+  const rows = xeroRows([], [{ date: "2026-12-06", lines }], ctx.SHOP_CFG);
+  assert.equal(rows[0][XERO_HEAD.indexOf("InvoiceNumber")], "POS-20261206");
+  assert.equal(rows[0][XERO_HEAD.indexOf("ContactName")], "Cash Sales");
 });

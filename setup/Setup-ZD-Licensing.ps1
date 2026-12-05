@@ -5,7 +5,7 @@
 #    1. Creates the site /sites/ZD_POC (private, no Microsoft 365 group)
 #       - skipped if it exists
 #    2. Creates the lists:  ZD_Holders, ZD_Licences, ZD_Firearms (old), ZD_Staff, ZD_Activity, ZD_Codes,
-#       and for the Shop (point of sale): ZD_Items, ZD_Sales, ZD_StockMoves
+#       and for the Shop (point of sale): ZD_Items, ZD_Sales, ZD_StockMoves, ZD_Quotes
 #    3. Creates the libraries:  ZD_LicencePhotos, ZD_CardBackgrounds, ZD_Documents
 #    4. Creates the SharePoint group "ZD Licensing Office" with Edit rights
 #       and adds you to it
@@ -171,7 +171,7 @@ Ensure-Field $IT "ClientRef" "Text" -Indexed
 $SA = "${Prefix}Sales"
 Ensure-List $SA "GenericList" "Shop sales and refunds - one row per receipt (ZD Shop point of sale)"
 Set-TitleName $SA "Receipt no"
-foreach ($c in "SaleTime","SoldBy","Till","CustomerName","CustomerPhone","LicenceNo","PayMethod","SaleStatus") { Ensure-Field $SA $c "Text" }
+foreach ($c in "SaleTime","SoldBy","Till","CustomerName","CustomerPhone","LicenceNo","PayMethod","SaleStatus","SourceRef") { Ensure-Field $SA $c "Text" }
 foreach ($c in "ItemCount","Total","GST","Discount","Change") { Ensure-Field $SA $c "Number" }
 foreach ($c in "Lines","Payments","Notes") { Ensure-Field $SA $c "Note" }
 Ensure-Field $SA "SaleDate" "Text" -Indexed      # the Sales screen and reports search by date
@@ -188,6 +188,19 @@ foreach ($c in "Qty","UnitCost") { Ensure-Field $SM $c "Number" }
 Ensure-Field $SM "Reason" "Note"
 Ensure-Field $SM "ItemRef" "Text" -Indexed
 Ensure-Field $SM "ClientRef" "Text" -Indexed
+
+# Quotations and invoices (Kind = Quote / Invoice), lines as JSON. "TillDay" rows record each
+# day of till takings already exported to Xero.
+$QU = "${Prefix}Quotes"
+Ensure-List $QU "GenericList" "Shop quotations and invoices (ZD Shop point of sale)"
+Set-TitleName $QU "Number"
+foreach ($c in "Kind","DueDate","CustomerName","Attn","Phone","Email","LicenceNo","Reference","DocStatus","FromRef","FromNo",
+               "InvoiceRef","InvoiceNo","SaleRef","SaleNo","PaidDate","PreparedBy","XeroExported") { Ensure-Field $QU $c "Text" }
+foreach ($c in "Total","GST") { Ensure-Field $QU $c "Number" }
+foreach ($c in "Address","Lines","Notes") { Ensure-Field $QU $c "Note" }
+Ensure-Field $QU "DocDate" "Text" -Indexed
+Ensure-Field $QU "HolderRef" "Text" -Indexed
+Ensure-Field $QU "ClientRef" "Text" -Indexed
 
 # ---------------------------------------------------------------------
 Pause-Step "STEP 3 of 4 - Create the libraries ${Prefix}LicencePhotos, ${Prefix}CardBackgrounds and ${Prefix}Documents"

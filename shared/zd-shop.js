@@ -7,6 +7,11 @@
      Sales       receipts by date: reprint, refund (Admin)
      Reports     takings, sales by item, stock on hand, low stock,
                  controlled items register
+     Quotes & invoices  quotations and (proforma) invoices in ZD's own
+                 layout, with packages (one price, several items); an invoice
+                 is paid at the till, which takes the items out of stock
+     Xero export the invoices and each day's till takings as a CSV that Xero
+                 imports as draft invoices (same columns as PSP HUB) (Admin)
      Import      load the item list exported from MYOB RetailManager (Admin)
 
    Lists (created by setup/Setup-ZD-Licensing.ps1):
@@ -14,6 +19,8 @@
      ZD_Sales       one row per sale or refund; its lines and payments are
                     kept as JSON on the row, so a sale is saved in one go
      ZD_StockMoves  deliveries, adjustments and stock-take corrections
+     ZD_Quotes      quotations and invoices (Kind), lines as JSON; also a
+                    "TillDay" row for each day's takings sent to Xero
    Stock on hand = OpeningQty + stock moves - quantities sold (+ refunds
    put back on the shelf). Nothing is ever overwritten, so two tills, or a
    till working offline, can't lose each other's sales.
@@ -37,9 +44,13 @@ const SHOP_CFG = Object.assign({
   SERVICE_DEPTS: ["Service 01", "ID"],
   LICENCE_RULE: "block",
   FIREARM_NEEDS_PTB: true,
-  DISCOUNT_ROLES: ["Admin"]
+  DISCOUNT_ROLES: ["Admin"],
+  QUOTE_VALID_DAYS: 30, INVOICE_DUE_DAYS: 7,
+  XERO: {}
 }, typeof ZD_SHOP === "object" ? ZD_SHOP : {});
-if (typeof LISTS === "object") Object.assign(LISTS, { items: L("Items"), sales: L("Sales"), moves: L("StockMoves") });
+SHOP_CFG.XERO = Object.assign({ ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
+  CASH_CONTACT: "Cash Sales", TRACKING_NAME: "", TRACKING_OPTION: "" }, SHOP_CFG.XERO || {});
+if (typeof LISTS === "object") Object.assign(LISTS, { items: L("Items"), sales: L("Sales"), moves: L("StockMoves"), quotes: L("Quotes") });
 
 /* ---------------- money, barcodes, totals (no screen code - tested in tests/zd-shop.test.js) ---------------- */
 const shNum = v => { const n = Number(v); return v === "" || v == null || !isFinite(n) ? 0 : n; };
@@ -154,13 +165,13 @@ function importPlan(rows, items) {
 /* =====================================================================
    STATE AND DATA
    ===================================================================== */
-const SHOP = { loaded: false, items: [], sales: [], moves: [], at: "", offline: false, missing: [], err: null, cart: null,
+const SHOP = { loaded: false, items: [], sales: [], moves: [], docs: [], edit: null, dq: "", dfilter: "open", xsel: null, xshow: false, at: "", offline: false, missing: [], err: null, cart: null,
   byBc: new Map(), byRef: new Map(), stock: new Map(), iq: "", idept: "", ifilter: "all", from: "", to: "", sq: "", rep: "takings", rdept: "", recv: null, take: null };
-const shopArr = list => list === LISTS.items ? SHOP.items : list === LISTS.sales ? SHOP.sales : list === LISTS.moves ? SHOP.moves : null;
+const shopArr = list => list === LISTS.items ? SHOP.items : list === LISTS.sales ? SHOP.sales : list === LISTS.moves ? SHOP.moves : list === LISTS.quotes ? SHOP.docs : null;
 const shopClean = r => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_")));
 const notLocal = r => !String(r.id).startsWith("local-");
 const shopSnap = () => kvSet("shopsnap", { items: SHOP.items.filter(notLocal).map(shopClean), sales: SHOP.sales.filter(notLocal).map(shopClean),
-  moves: SHOP.moves.filter(notLocal).map(shopClean), at: SHOP.at }).catch(() => {});
+  moves: SHOP.moves.filter(notLocal).map(shopClean), docs: SHOP.docs.filter(notLocal).map(shopClean), at: SHOP.at }).catch(() => {});
 function shopMerge(list, ref, fields) {
   const arr = shopArr(list); if (!arr) return null;
   let row = arr.find(r => r.ClientRef === ref);
@@ -173,13 +184,14 @@ async function shopLoad() {
   try {
     if (!online()) throw Object.assign(new Error("offline"), { kind: "offline" });
     if (!DEMO && !siteId) await getSite();
-    const [items, sales, moves] = await Promise.all([soft(listItems(LISTS.items), LISTS.items), soft(listItems(LISTS.sales), LISTS.sales), soft(listItems(LISTS.moves), LISTS.moves)]);
-    Object.assign(SHOP, { items, sales, moves, at: new Date().toISOString(), offline: false });
+    const [items, sales, moves, docs] = await Promise.all([soft(listItems(LISTS.items), LISTS.items), soft(listItems(LISTS.sales), LISTS.sales),
+      soft(listItems(LISTS.moves), LISTS.moves), soft(listItems(LISTS.quotes), LISTS.quotes)]);
+    Object.assign(SHOP, { items, sales, moves, docs, at: new Date().toISOString(), offline: false });
     shopSnap();
   } catch (e) {
     if (!isNetErr(e)) SHOP.err = e;
     const snap = await kvGet("shopsnap").catch(() => null);
-    if (snap) Object.assign(SHOP, { items: snap.items || [], sales: snap.sales || [], moves: snap.moves || [], at: snap.at, offline: true });
+    if (snap) Object.assign(SHOP, { items: snap.items || [], sales: snap.sales || [], moves: snap.moves || [], docs: snap.docs || [], at: snap.at, offline: true });
   }
   for (const op of await qMine()) if (op.kind === "upsert" && shopArr(op.list)) shopMerge(op.list, op.ref, op.fields);
   SHOP.loaded = true; shopIndex();
@@ -203,10 +215,10 @@ if (typeof SENT_HOOKS === "object") SENT_HOOKS.push((op, saved) => {
   if (i >= 0) arr[i] = row; else arr.push(row);
   shopIndex(); shopSnap();
   if (S.route !== "shop") return;
-  if (shopTab() !== "" && !$("#dlg").open && !$("#ask").open && !document.activeElement?.closest?.("#main input, #main select, #main textarea")) pageShop();
+  if (shopTab() !== "" && shopTab() !== "doc" && !$("#dlg").open && !$("#ask").open && !document.activeElement?.closest?.("#main input, #main select, #main textarea")) pageShop();
 });
 /* index.html's quiet refresh (after a licence change is sent) must not redraw the till under the cashier */
-function shopQuiet() { if (shopTab() !== "" && !$("#dlg").open) pageShop(); }
+function shopQuiet() { if (shopTab() !== "" && shopTab() !== "doc" && !$("#dlg").open) pageShop(); }
 
 /* This computer's till: its code (part of every receipt number), the usual receipt, and whether the app opens on the till */
 const TILL_KEY = () => storeKey("zd-till");
@@ -223,8 +235,9 @@ if (typeof localStorage !== "undefined" && typeof storeKey === "function") {
 /* =====================================================================
    SHOP PAGE + TABS
    ===================================================================== */
-const SHOP_TABS = [["", "Till", () => canEdit()], ["items", "Items", () => true], ["stock", "Stock", () => isAdmin()], ["sales", "Sales", () => true],
-  ["reports", "Reports", () => true], ["import", "Import items", () => isAdmin()]];
+const SHOP_TABS = [["", "Till", () => canEdit()], ["docs", "Quotes & invoices", () => canEdit()], ["items", "Items", () => true], ["stock", "Stock", () => isAdmin()],
+  ["sales", "Sales", () => true], ["reports", "Reports", () => true], ["xero", "Xero export", () => isAdmin()], ["import", "Import items", () => isAdmin()],
+  ["doc", "", () => canEdit(), "hidden"]];
 function shopTab() { const t = S.param || ""; return SHOP_TABS.some(x => x[0] === t && x[2]()) ? t : canEdit() ? "" : "items"; }
 function shopBanners() {
   let h = "";
@@ -241,13 +254,14 @@ async function pageShop() {
   }
   const tab = shopTab(), t = tillSettings();
   $("#main").innerHTML = banners() + shopBanners() + `<div class="bar noprint"><h2>Shop</h2>
-      ${SHOP_TABS.filter(x => x[2]()).map(([k, n]) => `<a class="btn sm ${k === tab ? "primary" : ""}" href="#/shop${k ? "/" + k : ""}">${n}</a>`).join(" ")}
+      ${SHOP_TABS.filter(x => x[2]() && !x[3]).map(([k, n]) => `<a class="btn sm ${k === tab || (k === "docs" && tab === "doc") ? "primary" : ""}" href="#/shop${k ? "/" + k : ""}">${n}</a>`).join(" ")}
       <span class="grow"></span>${tab === "" ? `<span class="small muted">Till <b>${esc(t.code || "?")}</b></span><button class="btn sm" id="tillSet" type="button">Till settings</button>` : ""}
       <button class="btn sm" id="shopRefresh" type="button" title="Load the latest items and sales from SharePoint">Refresh</button></div>
     <div id="shopBody"></div>`;
   $("#shopRefresh").onclick = async () => { SHOP.loaded = false; await pageShop(); toast(SHOP.offline ? "Offline - showing the copy on this device" : "Shop refreshed"); };
   if ($("#tillSet")) $("#tillSet").onclick = () => tillSetup(false);
-  ({ "": pageTill, items: pageItems, stock: pageStock, sales: pageSales, reports: pageShopReports, import: pageImport })[tab]();
+  SHOP.enterDoc = true;                                   // the document editor starts from the saved copy
+  ({ "": pageTill, docs: pageDocs, doc: pageDoc, items: pageItems, stock: pageStock, sales: pageSales, reports: pageShopReports, xero: pageXero, import: pageImport })[tab]();
 }
 function tillSetup(first) {
   const t = tillSettings();
@@ -309,7 +323,7 @@ function tillCheck() {
 }
 function addToCart(it) {
   const c = cart(), control = controlOf(it), service = isService(it);
-  const same = control !== "Firearm" && c.lines.find(l => l.item === it.ClientRef && !l.discT && l.priceT === toT(it.Sell));
+  const same = control !== "Firearm" && c.lines.find(l => l.item === it.ClientRef && !l.discT && !l.inv && l.priceT === toT(it.Sell));
   if (same) same.qty++;
   else c.lines.push({ key: newRef().slice(0, 10), item: it.ClientRef, barcode: it.Barcode, desc: it.Title, dept: it.Department || "", priceT: toT(it.Sell), qty: 1, discT: 0,
     taxed: it.TaxCode !== "N-T", control, service, cost: shNum(it.Cost), serial: "", ptbNo: "", ptbDate: "" });
@@ -325,15 +339,16 @@ function pageTill() {
   const c = cart(), dis = canDiscount();
   $("#shopBody").innerHTML = `<div class="till">
     <div>
+      ${c.invRef ? `<div class="banner info">Payment for <b>invoice ${esc(c.invNo)}</b>${c.custName ? " · " + esc(c.custName) : ""}. Its lines can't be changed here; add any extra items as usual. <a href="#/shop/doc/${encodeURIComponent(c.invRef)}">Open the invoice</a></div>` : ""}
       <div class="card scancard"><div class="scanwrap"><input id="scan" class="scan" type="search" autocomplete="off" placeholder="Scan a barcode, or type to search items…"><div id="sugg" class="sugg" hidden></div></div>
         ${SHOP.items.length ? "" : `<p class="small muted" style="margin:8px 0 0">No items yet. ${isAdmin() ? `Load them from MYOB under <a href="#/shop/import">Import items</a>.` : "Ask an Admin to import the item list."}</p>`}</div>
       <div class="card rowlist">${c.lines.length ? `<table class="rows cart"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Discount</th><th class="r">Amount</th><th></th></tr></thead><tbody>
         ${c.lines.map(l => `<tr data-k="${esc(l.key)}"><td><b>${esc(l.desc)}</b> ${l.control === "Firearm" ? `<span class="tag bad">Firearm</span>` : l.control === "Licence" ? `<span class="tag warn">Licence needed</span>` : ""}${l.taxed ? "" : ` <span class="tag">no GST</span>`}
             <div class="small muted mono">${esc(l.barcode)}</div></td>
-          <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-f="qty" ${l.control === "Firearm" ? "disabled title=\"One line per firearm\"" : ""}></td>
-          <td class="r">${dis ? `<input class="money" data-f="price" value="${kina(l.priceT)}" inputmode="decimal">` : K(l.priceT)}</td>
-          <td class="r">${dis ? `<input class="money" data-f="disc" value="${l.discT ? kina(l.discT) : ""}" placeholder="0.00" inputmode="decimal">` : l.discT ? K(l.discT) : "—"}</td>
-          <td class="r"><b>${K(lineT(l))}</b></td><td><button class="btn sm danger" type="button" data-del title="Remove">✕</button></td></tr>
+          <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-f="qty" ${l.control === "Firearm" || l.inv ? "disabled" : ""}></td>
+          <td class="r">${dis && !l.inv ? `<input class="money" data-f="price" value="${kina(l.priceT)}" inputmode="decimal">` : l.pkg ? `<span class="small muted">included</span>` : K(l.priceT)}</td>
+          <td class="r">${dis && !l.inv ? `<input class="money" data-f="disc" value="${l.discT ? kina(l.discT) : ""}" placeholder="0.00" inputmode="decimal">` : l.discT ? K(l.discT) : "—"}</td>
+          <td class="r"><b>${l.pkg ? "" : K(lineT(l))}</b></td><td>${l.inv ? "" : `<button class="btn sm danger" type="button" data-del title="Remove">✕</button>`}</td></tr>
           ${l.control === "Firearm" ? `<tr data-k="${esc(l.key)}" class="sub"><td colspan="6"><div class="grid3 gunrow">
             <label>Serial no<input data-f="serial" value="${esc(l.serial)}" autocomplete="off"></label>
             <label>Permit to Buy no${SHOP_CFG.FIREARM_NEEDS_PTB ? "" : " (optional)"}<input data-f="ptbNo" value="${esc(l.ptbNo)}" autocomplete="off"></label>
@@ -377,6 +392,7 @@ function tillSide() {
       ${tot.discT ? `<div class="row"><span>Discount</span><span>-${K(tot.discT)}</span></div>` : ""}
       <div class="row muted"><span>GST included</span><span>${K(tot.gstT)}</span></div>
       <div class="row grand"><span>Total</span><span>${K(tot.totalT)}</span></div>
+      ${c.invRef ? `<div class="small muted">Invoice ${esc(c.invNo)}</div>` : ""}
       <button class="btn primary pay" type="button" id="payBtn" ${!c.lines.length || chk.block.length ? "disabled" : ""}>Pay <span class="small">(F9)</span></button>
       <div class="bar" style="margin:10px 0 0"><button class="btn sm" type="button" id="clearBtn" ${c.lines.length || c.holderRef ? "" : "disabled"}>Clear sale</button><span class="grow"></span>
         <a class="small" href="#/shop/sales">Today's sales</a></div></div>`;
@@ -451,7 +467,7 @@ function nextReceiptNo(till) {
 }
 const saleLine = (l, rate) => ({ item: l.item, barcode: l.barcode, desc: l.desc, dept: l.dept, qty: l.qty, price: l.priceT / 100, disc: (l.discT || 0) / 100,
   amount: lineT(l) / 100, gst: gstT(lineT(l), l.taxed, rate) / 100, taxed: !!l.taxed, cost: l.cost || 0, control: l.control || "None",
-  ...(l.service ? { noStock: true } : {}), ...(l.control === "Firearm" ? { serial: String(l.serial || "").trim(), ptbNo: String(l.ptbNo || "").trim(), ptbDate: l.ptbDate || "" } : {}) });
+  ...(l.service ? { noStock: true } : {}), ...(l.pkg ? { pkg: true } : {}), ...(l.control === "Firearm" ? { serial: String(l.serial || "").trim(), ptbNo: String(l.ptbNo || "").trim(), ptbDate: l.ptbDate || "" } : {}) });
 async function completeSale(pays, st, rcpt) {
   const c = cart(), rate = SHOP_CFG.GST_RATE, tot = cartTotals(c.lines, rate), t = tillSettings(), ref = newRef(), no = nextReceiptNo(t.code), h = holder(c.holderRef);
   const lines = c.lines.map(l => saleLine(l, rate));
@@ -459,11 +475,12 @@ async function completeSale(pays, st, rcpt) {
     CustomerName: h ? fullName(h) : c.custName.trim(), CustomerPhone: h ? String(h.Phone || "") : c.custPhone.trim(), HolderRef: h?.ClientRef || "", LicenceNo: h?.LicenceNo ? String(h.LicenceNo) : "",
     ItemCount: tot.count, Total: tot.totalT / 100, GST: tot.gstT / 100, Discount: tot.discT / 100, Change: st.changeT / 100,
     PayMethod: payLabel(pays), Payments: JSON.stringify(pays.map(p => ({ method: p.method, amount: p.amountT / 100, ref: p.ref || "" }))),
-    Lines: JSON.stringify(lines), SaleStatus: "Completed", RefundOf: "", Notes: c.notes || "", ClientRef: ref };
+    Lines: JSON.stringify(lines), SaleStatus: "Completed", RefundOf: "", Notes: c.invRef ? `Payment of invoice ${c.invNo}` : c.notes || "", SourceRef: c.invRef || "", ClientRef: ref };
   const sale = shopMerge(LISTS.sales, ref, fields); shopIndex();
   await enqueue({ kind: "upsert", list: LISTS.sales, ref, label: `Sale ${no} · ${K(tot.totalT)}`, fields });
   const ctl = lines.filter(l => l.control !== "None");
   if (ctl.length) logActivity("Shop sale", h, null, `${no}: ` + ctl.map(l => `${l.qty} × ${l.desc}${l.serial ? " · SN " + l.serial : ""}${l.ptbNo ? " · PTB " + l.ptbNo : ""}`).join("; "));
+  if (c.invRef) await saveDoc(c.invRef, { DocStatus: "Paid", PaidDate: today(), SaleRef: ref, SaleNo: no }, `Invoice ${c.invNo} paid`);
   if (rcpt !== t.receipt) saveTill({ ...t, receipt: rcpt });
   SHOP.cart = emptyCart(); saveCart();
   pageTill();
@@ -514,7 +531,7 @@ function receiptHtml(s, kind) {
     ${s.CustomerName ? `<div class="row"><span>Customer</span><span>${esc(s.CustomerName)}</span></div>` : ""}
     ${s.LicenceNo ? `<div class="row"><span>Licence no</span><span>${esc(s.LicenceNo)}</span></div>` : ""}
     <div class="hr"></div>
-    ${ls.map(l => `<div class="ln">${esc(l.desc)}</div><div class="row sm"><span>${Math.abs(l.qty)} × ${K(toT(l.price))}${l.disc ? " less " + K(toT(Math.abs(l.disc))) : ""}${l.taxed ? "" : " (no GST)"}</span><b>${K(toT(l.amount))}</b></div>
+    ${ls.map(l => l.pkg ? `<div class="sm">&nbsp;&nbsp;incl. ${Math.abs(l.qty)} × ${esc(l.desc)}</div>${gunLine(l) ? `<div class="sm">&nbsp;&nbsp;${gunLine(l)}</div>` : ""}` : `<div class="ln">${esc(l.desc)}</div><div class="row sm"><span>${Math.abs(l.qty)} × ${K(toT(l.price))}${l.disc ? " less " + K(toT(Math.abs(l.disc))) : ""}${l.taxed ? "" : " (no GST)"}</span><b>${K(toT(l.amount))}</b></div>
       ${gunLine(l) ? `<div class="sm">${gunLine(l)}</div>` : ""}`).join("")}
     <div class="hr"></div>
     <div class="row tot"><span>${refund ? "REFUNDED" : "TOTAL"}</span><span>${K(toT(s.Total))}</span></div>
@@ -529,7 +546,7 @@ function receiptHtml(s, kind) {
         ${orig ? `<div>Refund of ${esc(orig.Title)}</div>` : ""}</td></tr></table>
     <div class="to"><b>Customer</b><br>${esc(s.CustomerName || "Cash sale")}${s.LicenceNo ? `<br>Firearms licence no ${esc(s.LicenceNo)}` : ""}${s.CustomerPhone ? `<br>Phone ${esc(s.CustomerPhone)}` : ""}</div>
     <table class="ln"><thead><tr><th>Description</th><th>Code</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Discount</th><th class="r">GST</th><th class="r">Amount</th></tr></thead><tbody>
-      ${ls.map(l => `<tr><td>${esc(l.desc)}${gunLine(l) ? `<br><small>${gunLine(l)}</small>` : ""}</td><td>${esc(l.barcode)}</td><td class="r">${l.qty}</td><td class="r">${K(toT(l.price))}</td>
+      ${ls.map(l => l.pkg ? `<tr><td style="padding-left:20px"><small>incl. ${esc(l.desc)}${gunLine(l) ? " · " + gunLine(l) : ""}</small></td><td><small>${esc(l.barcode)}</small></td><td class="r"><small>${l.qty}</small></td><td colspan="4"></td></tr>` : `<tr><td>${esc(l.desc)}${gunLine(l) ? `<br><small>${gunLine(l)}</small>` : ""}</td><td>${esc(l.barcode)}</td><td class="r">${l.qty}</td><td class="r">${K(toT(l.price))}</td>
         <td class="r">${l.disc ? K(toT(l.disc)) : ""}</td><td class="r">${l.taxed ? K(toT(l.gst)) : "no GST"}</td><td class="r">${K(toT(l.amount))}</td></tr>`).join("")}</tbody></table>
     <table class="sum"><tr><td>Total excluding GST</td><td class="r">${K(toT(s.Total) - toT(s.GST))}</td></tr><tr><td>GST</td><td class="r">${K(toT(s.GST))}</td></tr>
       <tr class="g"><td>${refund ? "Total refunded" : "Total"}</td><td class="r">${K(toT(s.Total))}</td></tr>
@@ -922,5 +939,392 @@ function pageImport() {
     SHOP.plan = null;
     toast(errs.length ? `Import finished with ${errs.length} problem${errs.length === 1 ? "" : "s"}: ${errs[0]} - run it again to finish` : `Import finished: ${done} item${done === 1 ? "" : "s"} saved`);
     location.hash = "#/shop/items";
+  };
+}
+
+/* =====================================================================
+   QUOTES & INVOICES
+   A quotation becomes an invoice (proforma until it's paid, then a tax
+   invoice). An invoice is paid at the till: its lines go into the sale,
+   so the licence checks, serial numbers and stock work as for any sale.
+   A line can be a package - one price, with included items that come
+   out of stock too (e.g. a pistol with 2 packs of ammunition, a holster
+   and a case for K35,000).
+   ===================================================================== */
+/* ZD's numbering: the date and the number of the day (20201013-1); quotes and invoices count separately */
+const docNo = (ymdStr, n) => `${String(ymdStr).replace(/-/g, "")}-${n}`;
+function nextDocNumber(docs, kind, ymdStr) {
+  const stem = String(ymdStr).replace(/-/g, "") + "-"; let n = 0;
+  for (const d of docs) if (d.Kind === kind && String(d.Title || "").startsWith(stem)) n = Math.max(n, parseInt(String(d.Title).slice(stem.length), 10) || 0);
+  return docNo(ymdStr, n + 1);
+}
+const docLineAmtT = l => toT(l.price) * shNum(l.qty);
+function docTotals(lines, rate = 0.1) { let totalT = 0, gst = 0; for (const l of lines) { const a = docLineAmtT(l); totalT += a; gst += gstT(a, l.taxed !== false, rate); } return { totalT, gstT: gst }; }
+const docLines = d => { try { return JSON.parse(d?.Lines || "[]"); } catch { return []; } };
+/* one line of text for Xero: "Norinco ... - includes 2 × S&B 9MM ..., 1 × holster" */
+const docLineText = l => String(l.desc || "") + (l.includes?.length ? ` - includes ${l.includes.map(i => `${shNum(i.qty)} × ${i.desc}`).join(", ")}` : "");
+
+/* ---------------- Xero: draft invoices from a CSV (same columns as PSP HUB) ---------------- */
+const XERO_HEAD = ["ContactName", "EmailAddress", "POAddressLine1", "POCity", "POCountry", "PORegion", "InvoiceNumber", "Reference", "InvoiceDate", "DueDate", "Total",
+  "InventoryItemCode", "Description", "Quantity", "UnitAmount", "AccountCode", "TaxType", "TaxAmount", "TrackingName1", "TrackingOption1", "Currency"];
+/* Unit price for Xero. "Inclusive" (the default) sends ZD's own GST-inclusive prices, so totals match to the toea;
+   choose "Tax inclusive" when importing. A quantity that doesn't divide evenly goes as 1 × the line amount. */
+function xeroAmounts(amountT, qty, taxed, rate, mode) {
+  const taxT = gstT(amountT, taxed, rate), base = mode === "Exclusive" ? amountT - taxT : amountT;
+  qty = shNum(qty);
+  if (qty > 0 && base % qty === 0) return { qty, unitT: base / qty, taxT, folded: false };
+  return { qty: 1, unitT: base, taxT, folded: true };
+}
+const money2 = t => (Math.round(t) / 100).toFixed(2);
+/* The till's takings for one day, by department and GST: invoices paid at the till are left out (the invoice goes to Xero itself) */
+function tillDayLines(sales, date) {
+  const m = new Map();
+  for (const s of sales) {
+    if (s.SaleDate !== date || s.SaleStatus === "Voided" || s.SourceRef) continue;
+    for (const l of saleLines(s)) {
+      const a = toT(l.amount); if (!a) continue;
+      const k = `${l.dept || "Other"}|${l.taxed ? 1 : 0}`, r = m.get(k) || m.set(k, { dept: l.dept || "Other", taxed: !!l.taxed, amountT: 0 }).get(k);
+      r.amountT += a;
+    }
+  }
+  return [...m.values()].filter(r => r.amountT).sort((a, b) => a.dept.localeCompare(b.dept));
+}
+/* rows for the CSV: one per invoice line, then one per department for each day of till sales */
+function xeroRows(invoices, days, cfg = SHOP_CFG) {
+  const X = cfg.XERO, rate = cfg.GST_RATE, rows = [];
+  const row = o => rows.push(XERO_HEAD.map(h => o[h] ?? ""));
+  const common = { AccountCode: X.ACCOUNT_CODE, TrackingName1: X.TRACKING_NAME, TrackingOption1: X.TRACKING_NAME ? X.TRACKING_OPTION : "", Currency: X.CURRENCY };
+  for (const d of invoices) {
+    const addr = String(d.Address || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    for (const l of docLines(d)) {
+      const taxed = l.taxed !== false, a = xeroAmounts(docLineAmtT(l), l.qty, taxed, rate, X.AMOUNTS);
+      row({ ...common, ContactName: d.CustomerName, EmailAddress: d.Email, POAddressLine1: addr.slice(0, -1).join(", ") || addr[0] || "", POCity: addr.length > 1 ? addr[addr.length - 1] : "",
+        InvoiceNumber: d.Title, Reference: d.Reference || (d.FromNo ? `Quotation ${d.FromNo}` : ""), InvoiceDate: d.DocDate, DueDate: d.DueDate || d.DocDate,
+        InventoryItemCode: "", Description: (a.folded ? `${shNum(l.qty)} × ` : "") + docLineText(l), Quantity: a.qty, UnitAmount: money2(a.unitT),
+        TaxType: taxed ? X.TAX_GST : X.TAX_NONE, TaxAmount: money2(a.taxT) });
+    }
+  }
+  for (const day of days) for (const r of day.lines) {
+    const a = xeroAmounts(r.amountT, 1, r.taxed, rate, X.AMOUNTS);
+    row({ ...common, ContactName: X.CASH_CONTACT, InvoiceNumber: `POS-${day.date.replace(/-/g, "")}`, Reference: `Shop till sales ${day.date}`, InvoiceDate: day.date, DueDate: day.date,
+      Description: `Till sales ${day.date} - ${r.dept}${r.taxed ? "" : " (no GST)"}`, Quantity: 1, UnitAmount: money2(a.unitT), TaxType: r.taxed ? X.TAX_GST : X.TAX_NONE, TaxAmount: money2(a.taxT) });
+  }
+  return rows;
+}
+/* Plain CSV like PSP HUB's (no byte-order mark: Xero must see "ContactName" as the first heading) */
+const xeroCsv = rows => [XERO_HEAD, ...rows].map(r => r.map(v => { const t = String(v ?? ""); return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(",")).join("\n");
+
+/* ---------------- document settings (terms, bank details) - kept in SharePoint, not in this public repo ---------------- */
+const SHOP_TEXT = [
+  ["DELIVERY", "Delivery", "Ex-ZD SYSTEMS, Gabaka Street, Gordons"],
+  ["PAYMENT_TERMS", "Terms of payment", "By direct deposit &/or bank cheque"],
+  ["LEAD_TIME", "Delivery lead time", "Immediately after receipt of payment"],
+  ["SUBJECT_TO", "Subject to (quotes with firearms, ammunition or magazines)", "Valid PNG Firearm Licence"],
+  ["BANK_NAME", "Bank", ""], ["BANK_BSB", "BSB no (branch)", ""], ["BANK_ACCOUNT", "Account no", ""], ["BANK_ACCOUNT_NAME", "Account name", ""],
+  ["SIGN_TITLE", "Title under the signature (e.g. Manager)", "Manager"]];
+function shopText(key) {
+  const r = (typeof D === "object" ? D.codes || [] : []).find(c => c.CodeSet === "ShopText" && c.Title === key);
+  return r ? String(r.Description ?? "") : (SHOP_TEXT.find(x => x[0] === key) || [])[2] || "";
+}
+function docSettings() {
+  openDialog({ title: "Quote and invoice settings", save: "Save",
+    body: `<p class="small muted">Printed on quotations and invoices. Kept in SharePoint (the ${esc(LISTS.codes)} list), so the bank details never go into the public code.</p>
+      ${SHOP_TEXT.map(([k, n]) => `<label>${esc(n)}<input name="${k}" value="${esc(shopText(k))}" maxlength="250" autocomplete="off"></label>`).join("")}`,
+    onSubmit: async f => {
+      if (S.missing.includes(LISTS.codes)) { toast(`The ${LISTS.codes} list isn't set up - run the set-up script`); return false; }
+      for (const [k] of SHOP_TEXT) {
+        if ((f[k] || "") === shopText(k)) continue;
+        const ref = "shoptext" + k.toLowerCase().replace(/_/g, ""), fields = { Title: k, CodeSet: "ShopText", Description: f[k] || "", Active: "Yes", ClientRef: ref };
+        mergeLocal(LISTS.codes, ref, fields);
+        await enqueue({ kind: "upsert", list: LISTS.codes, ref, label: `Document setting · ${k}`, fields });
+      }
+      toast("Saved"); pageShop();
+    } });
+}
+
+/* ---------------- list ---------------- */
+const docState = d => d.Kind === "Quote" ? (d.DocStatus === "Open" && d.DueDate && d.DueDate < today() ? "Expired" : d.DocStatus || "Open") : d.DocStatus || "Unpaid";
+const DOC_TAG = { Open: "info", Expired: "warn", Invoiced: "ok", Declined: "", Unpaid: "warn", Paid: "ok", Cancelled: "" };
+const DOC_FILTERS = [["open", "Open quotes & unpaid invoices"], ["Quote", "Quotations"], ["Invoice", "Invoices"], ["Paid", "Paid"], ["all", "All"]];
+function docPass(d, f) {
+  if (d.Kind !== "Quote" && d.Kind !== "Invoice") return false;
+  const st = docState(d);
+  return f === "all" ? true : f === "open" ? ["Open", "Expired", "Unpaid"].includes(st) : f === "Paid" ? st === "Paid" : d.Kind === f;
+}
+const kindName = d => d.Kind === "Quote" ? "Quotation" : d.DocStatus === "Paid" ? "Tax invoice" : "Proforma invoice";
+function pageDocs() {
+  const q = SHOP.dq.trim().toLowerCase();
+  const base = SHOP.docs.filter(d => !q || [d.Title, d.CustomerName, d.Attn, d.LicenceNo, d.Reference, d.Lines].some(v => String(v || "").toLowerCase().includes(q)));
+  const rows = base.filter(d => docPass(d, SHOP.dfilter)).sort((a, b) => String(b.DocDate).localeCompare(String(a.DocDate)) || String(b.Title).localeCompare(String(a.Title), undefined, { numeric: true }));
+  $("#shopBody").innerHTML = `<div class="bar"><input type="search" id="dq" placeholder="Number, customer, item…" value="${esc(SHOP.dq)}" style="max-width:300px"><span class="grow"></span>
+      ${isAdmin() ? `<button class="btn" type="button" id="docSet">Terms & bank details</button>` : ""}
+      <a class="btn" href="#/shop/doc/new-Invoice">+ New invoice</a><a class="btn primary" href="#/shop/doc/new-Quote">+ New quotation</a></div>
+    <div class="chips" style="margin-bottom:12px">${DOC_FILTERS.map(([f, t]) => `<button class="chip ${SHOP.dfilter === f ? "on" : ""}" data-df="${f}">${t} <span class="muted">${base.filter(d => docPass(d, f)).length}</span></button>`).join("")}</div>
+    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>Number</th><th>Type</th><th>Date</th><th>Customer</th><th class="r">Total</th><th>Status</th><th>Xero</th></tr></thead><tbody>
+      ${rows.map(d => { const st = docState(d); return `<tr class="go" data-d="${esc(d.ClientRef)}"><td class="mono"><b>${esc(d.Title)}</b></td><td>${kindName(d)}</td><td class="nowrap">${esc(fmtDate(d.DocDate))}</td>
+        <td><b>${esc(d.CustomerName)}</b>${d.Attn ? `<div class="small muted">Attn ${esc(d.Attn)}</div>` : ""}</td><td class="r"><b>${K(toT(d.Total))}</b></td>
+        <td><span class="tag ${DOC_TAG[st] || ""}">${st}</span>${d.InvoiceNo ? ` <span class="small muted">→ ${esc(d.InvoiceNo)}</span>` : ""}${d._pending ? ` <span class="tag info">waiting to send</span>` : ""}</td>
+        <td>${d.XeroExported ? `<span class="small">${esc(fmtDate(d.XeroExported))}</span>` : d.Kind === "Invoice" ? `<span class="small muted">not yet</span>` : ""}</td></tr>`; }).join("")}</tbody></table>`
+      : `<div class="empty">${SHOP.docs.some(d => d.Kind === "Quote" || d.Kind === "Invoice") ? "Nothing matches." : "No quotations or invoices yet."}</div>`}</div>`;
+  $("#dq").oninput = e => { SHOP.dq = e.target.value; const pos = e.target.selectionStart; pageDocs(); const n = $("#dq"); n.focus(); n.setSelectionRange(pos, pos); };
+  $$("[data-df]").forEach(b => b.onclick = () => { SHOP.dfilter = b.dataset.df; pageDocs(); });
+  $$("tr[data-d]").forEach(tr => tr.onclick = () => location.hash = "#/shop/doc/" + encodeURIComponent(tr.dataset.d));
+  if ($("#docSet")) $("#docSet").onclick = docSettings;
+}
+
+/* ---------------- editor ---------------- */
+const blankDoc = kind => ({ Kind: kind, DocDate: today(), DueDate: addDays(today(), kind === "Quote" ? SHOP_CFG.QUOTE_VALID_DAYS : SHOP_CFG.INVOICE_DUE_DAYS),
+  DocStatus: kind === "Quote" ? "Open" : "Unpaid", CustomerName: "", Attn: "", Address: "", Phone: "", Email: "", HolderRef: "", LicenceNo: "", Reference: "", Notes: "" });
+function pageDoc() {
+  const key = S.sub || "", entering = SHOP.enterDoc; SHOP.enterDoc = false;
+  if (SHOP.keepEdit) { SHOP.keepEdit = false; S.dirty = true; }
+  else if ((entering && !S.dirty) || !SHOP.edit || SHOP.edit.key !== key) {
+    if (key.startsWith("new-")) SHOP.edit = { key, isNew: true, d: blankDoc(key === "new-Invoice" ? "Invoice" : "Quote"), lines: [], target: null };
+    else {
+      const d = SHOP.docs.find(x => x.ClientRef === key);
+      if (!d) { $("#shopBody").innerHTML = `<div class="card empty">That quotation or invoice isn't here${SHOP.offline ? " (working from the copy on this device)" : ""}. <a href="#/shop/docs">Back to the list</a></div>`; return; }
+      SHOP.edit = { key, isNew: false, d: { ...d }, lines: docLines(d), target: null };
+    }
+  }
+  const E = SHOP.edit, d = E.d, quote = d.Kind === "Quote", st = E.isNew ? "New" : docState(d);
+  const locked = !E.isNew && ["Paid", "Cancelled", "Invoiced", "Declined"].includes(d.DocStatus), ro = locked ? "disabled" : "";
+  const h = holder(d.HolderRef), hasCtl = E.lines.some(l => [l.item, ...(l.includes || []).map(i => i.item)].some(r => r && controlOf(SHOP.byRef.get(r) || {}) !== "None"));
+  const title = E.isNew ? `New ${quote ? "quotation" : "invoice"}` : `${kindName(d)} ${d.Title}`;
+  const tgt = E.target != null && E.lines[E.target] ? E.lines[E.target] : null;
+  $("#shopBody").innerHTML = `<div class="bar"><h2>${esc(title)}</h2>${E.isNew ? "" : `<span class="tag ${DOC_TAG[st] || ""}">${st}</span>`}
+      ${d.FromNo ? `<span class="small muted">from quotation <a href="#/shop/doc/${encodeURIComponent(d.FromRef)}">${esc(d.FromNo)}</a></span>` : ""}
+      ${d.InvoiceNo ? `<span class="small muted">invoiced as <a href="#/shop/doc/${encodeURIComponent(d.InvoiceRef)}">${esc(d.InvoiceNo)}</a></span>` : ""}
+      ${d.SaleNo ? `<span class="small muted">paid ${esc(fmtDate(d.PaidDate))} · receipt ${esc(d.SaleNo)}</span>` : ""}
+      <span class="grow"></span>
+      <button class="btn primary" type="button" id="saveBtn" ${E.isNew || S.dirty ? "" : "hidden"}>${E.isNew ? "Save" : "Save changes"}</button>
+      ${E.isNew ? "" : `<button class="btn" type="button" id="dPrint">Print</button>
+        ${quote && d.DocStatus === "Open" ? `<button class="btn" type="button" id="dConvert">Make it an invoice</button><button class="btn danger" type="button" id="dStop">Declined</button>` : ""}
+        ${!quote && d.DocStatus === "Unpaid" ? `<button class="btn primary" type="button" id="dPay">Take payment</button><button class="btn danger" type="button" id="dStop">Cancel invoice</button>` : ""}
+        <button class="btn" type="button" id="dCopy">Copy</button>`}</div>
+    ${locked ? `<div class="banner info">This ${quote ? "quotation" : "invoice"} is ${st.toLowerCase()}, so it can't be changed. Use <b>Copy</b> to start a new one from it.</div>` : ""}
+    <div class="cols"><div class="card"><h3>Customer</h3>
+        ${locked ? "" : `<label>Fill in from a licence holder<input type="search" id="dh" placeholder="Name, licence no or phone…" autocomplete="off"></label><div id="dhr" class="picklist"></div>`}
+        ${h ? `<p class="small">Licence holder <b>${esc(fullName(h))}</b> · licence no <b class="mono">${esc(h.LicenceNo || "none")}</b> ${locked ? "" : `<a href="#" id="dhx">unlink</a>`}</p>` : hasCtl ? `<p class="small" style="color:var(--warn)">Firearms, ammunition or magazines are on this ${quote ? "quotation" : "invoice"}: link the licence holder (it's checked again when it's paid).</p>` : ""}
+        <div class="grid2"><label>Name (company or person) *<input data-d="CustomerName" value="${esc(d.CustomerName)}" ${ro}></label><label>Attention<input data-d="Attn" value="${esc(d.Attn)}" ${ro} placeholder="e.g. Marcus Scully, Manager"></label></div>
+        <label>Address<textarea data-d="Address" rows="2" ${ro}>${esc(d.Address)}</textarea></label>
+        <div class="grid2"><label>Phone<input data-d="Phone" value="${esc(d.Phone)}" ${ro}></label><label>Email (Xero contact)<input data-d="Email" value="${esc(d.Email)}" ${ro}></label></div></div>
+      <div class="card"><h3>Details</h3>
+        <div class="grid2"><label>Date<input type="date" data-d="DocDate" value="${esc(d.DocDate)}" ${ro || (E.isNew ? "" : "disabled")}></label>
+          <label>${quote ? "Valid until" : "Due"}<input type="date" data-d="DueDate" value="${esc(d.DueDate)}" ${ro}></label></div>
+        <label>Reference / order no<input data-d="Reference" value="${esc(d.Reference)}" ${ro}></label>
+        <label>Notes (printed)<textarea data-d="Notes" rows="2" ${ro}>${esc(d.Notes)}</textarea></label>
+        ${E.isNew ? `<p class="small muted">The number (${esc(nextDocNumber(SHOP.docs, d.Kind, d.DocDate))}) is given when it's saved.</p>` : ""}</div></div>
+    <div class="card scancard"><h3>Lines</h3>
+      ${locked ? "" : `<div class="scanwrap"><input id="dscan" class="scan" type="search" autocomplete="off" placeholder="${tgt ? `Scan or search an item to include in: ${esc(tgt.desc)}` : "Scan or search an item to add a line…"}"><div id="dsugg" class="sugg" hidden></div></div>
+        <div class="bar" style="margin:8px 0 0">${tgt ? `<span class="tag info">Adding included items to line ${E.target + 1}</span><button class="btn sm" type="button" id="dTgtX">Done</button>` : ""}<span class="grow"></span>
+          <button class="btn sm" type="button" id="dText">+ Line without an item (e.g. a service)</button></div>`}
+      ${E.lines.length ? `<table class="rows cart" style="margin-top:10px"><thead><tr><th>Code</th><th>Description</th><th class="r">Qty</th><th class="r">Unit price incl GST</th><th class="r">Amount</th><th></th></tr></thead><tbody>
+        ${E.lines.map((l, i) => `<tr><td class="mono small">${esc(l.barcode || "")}</td>
+          <td><input data-l="${i}" data-f="desc" value="${esc(l.desc)}" ${ro}>${l.taxed === false ? `<span class="tag">no GST</span>` : ""}</td>
+          <td class="r"><input class="qty" type="number" min="1" step="1" data-l="${i}" data-f="qty" value="${shNum(l.qty)}" ${ro}></td>
+          <td class="r"><input class="money" data-l="${i}" data-f="price" value="${kina(toT(l.price))}" inputmode="decimal" ${ro}></td>
+          <td class="r"><b data-amt="${i}">${K(docLineAmtT(l))}</b></td>
+          <td class="nowrap">${locked ? "" : `<button class="btn sm" type="button" data-inc="${i}" title="Add items included in this line's price">+ Includes</button> <button class="btn sm danger" type="button" data-ldel="${i}">✕</button>`}</td></tr>
+          ${(l.includes || []).map((x, j) => `<tr class="sub"><td class="mono small">${esc(x.barcode || "")}</td><td class="small">includes: <b>${esc(x.desc)}</b></td>
+            <td class="r"><input class="qty" type="number" min="1" step="1" data-l="${i}" data-i="${j}" data-f="iqty" value="${shNum(x.qty)}" ${ro}></td><td colspan="2" class="small muted r">in the price</td>
+            <td>${locked ? "" : `<button class="btn sm danger" type="button" data-idel="${i}/${j}">✕</button>`}</td></tr>`).join("")}`).join("")}
+        </tbody></table>` : `<div class="empty">No lines yet.</div>`}
+      <div class="totals" style="max-width:360px;margin:12px 0 0 auto" id="dTot"></div></div>`;
+  const dirty = () => { S.dirty = true; const b = $("#saveBtn"); if (b) b.hidden = false; };
+  const totals = () => { const t = docTotals(E.lines, SHOP_CFG.GST_RATE);
+    $("#dTot").innerHTML = `<div class="row"><span>Sub total</span><span>${K(t.totalT)}</span></div><div class="row muted"><span>${Math.round(SHOP_CFG.GST_RATE * 100)}% GST (inclusive)</span><span>${K(t.gstT)}</span></div>
+      <div class="row grand"><span>${quote ? "Total" : "Invoice total"}</span><span>${K(t.totalT)}</span></div>`; };
+  totals();
+  $$("[data-d]").forEach(el => el.oninput = () => { d[el.dataset.d] = el.value; dirty(); });
+  $$("[data-l]").forEach(el => el.oninput = () => {
+    const l = E.lines[+el.dataset.l], f = el.dataset.f;
+    if (f === "desc") l.desc = el.value;
+    if (f === "qty") l.qty = Math.max(1, Math.round(shNum(el.value)) || 1);
+    if (f === "price") l.price = Math.max(0, toT(el.value)) / 100;
+    if (f === "iqty") l.includes[+el.dataset.i].qty = Math.max(1, Math.round(shNum(el.value)) || 1);
+    const a = $(`[data-amt="${el.dataset.l}"]`); if (a) a.textContent = K(docLineAmtT(l));
+    totals(); dirty();
+  });
+  $$("[data-ldel]").forEach(b => b.onclick = () => { E.lines.splice(+b.dataset.ldel, 1); E.target = null; dirty(); pageDoc(); });
+  $$("[data-idel]").forEach(b => b.onclick = () => { const [i, j] = b.dataset.idel.split("/").map(Number); E.lines[i].includes.splice(j, 1); dirty(); pageDoc(); });
+  $$("[data-inc]").forEach(b => b.onclick = () => { E.target = +b.dataset.inc; pageDoc(); $("#dscan")?.focus(); });
+  if ($("#dTgtX")) $("#dTgtX").onclick = () => { E.target = null; pageDoc(); };
+  if ($("#dText")) $("#dText").onclick = () => { E.lines.push({ item: "", barcode: "", desc: "", qty: 1, price: 0, taxed: true, includes: [] }); dirty(); pageDoc(); const ins = $$("[data-f=desc]"); ins[ins.length - 1]?.focus(); };
+  if ($("#dscan")) wireItemSearch($("#dscan"), $("#dsugg"), it => {
+    if (tgt) (tgt.includes ||= []).push({ item: it.ClientRef, barcode: it.Barcode, desc: it.Title, qty: 1 });
+    else E.lines.push({ item: it.ClientRef, barcode: it.Barcode, desc: it.Title, qty: 1, price: shNum(it.Sell), taxed: it.TaxCode !== "N-T", includes: [] });
+    dirty(); pageDoc(); $("#dscan")?.focus();
+  });
+  const dh = $("#dh");
+  if (dh) dh.oninput = () => {
+    const q = dh.value.trim().toLowerCase().replace(/\s+/g, "");
+    const hits = !q ? [] : D.holders.filter(x => [fullName(x), personName(x), x.LicenceNo, x.Phone, x.CompanyRegNo].some(v => String(v || "").toLowerCase().replace(/\s+/g, "").includes(q))).slice(0, 8);
+    $("#dhr").innerHTML = hits.map(x => `<button type="button" class="pick" data-h="${esc(x.ClientRef)}"><b>${esc(fullName(x))}</b><span class="small muted"> · ${esc(x.LicenceNo || "no licence no")}${x.Phone ? " · " + esc(x.Phone) : ""}</span></button>`).join("") || (q ? `<div class="small muted">No holder matches.</div>` : "");
+    $$("#dhr [data-h]").forEach(b => b.onclick = () => {
+      const x = holder(b.dataset.h);
+      Object.assign(d, { HolderRef: x.ClientRef, LicenceNo: x.LicenceNo ? String(x.LicenceNo) : "", CustomerName: fullName(x), Attn: isCompany(x) ? [personName(x), x.RepRole].filter(Boolean).join(", ") : d.Attn,
+        Address: x.Address || d.Address, Phone: x.Phone || d.Phone, Email: x.Email || d.Email });
+      dirty(); pageDoc();
+    });
+  };
+  if ($("#dhx")) $("#dhx").onclick = e => { e.preventDefault(); d.HolderRef = ""; d.LicenceNo = ""; dirty(); pageDoc(); };
+  $("#saveBtn").onclick = saveEditedDoc;
+  if (E.isNew) return;
+  const needSaved = () => { if (S.dirty) { toast("Save the changes first"); return false; } return true; };
+  $("#dPrint").onclick = () => { if (needSaved()) printDoc(docDocument(SHOP.docs.find(x => x.ClientRef === d.ClientRef) || d)); };
+  $("#dCopy").onclick = () => {
+    const kind = quote ? "Quote" : "Invoice", nd = blankDoc(kind);
+    for (const k of ["CustomerName", "Attn", "Address", "Phone", "Email", "HolderRef", "LicenceNo", "Notes"]) nd[k] = d[k] || "";
+    SHOP.edit = { key: "new-" + kind, isNew: true, d: nd, lines: JSON.parse(JSON.stringify(E.lines)), target: null };
+    S.dirty = false; SHOP.keepEdit = true; location.hash = "#/shop/doc/new-" + kind;
+  };
+  if ($("#dStop")) $("#dStop").onclick = async () => {
+    if (!needSaved()) return;
+    if (!await ask(quote ? `Mark quotation ${d.Title} as declined?` : `Cancel invoice ${d.Title}? It stays on record as cancelled and won't be sent to Xero.`, { title: quote ? "Declined" : "Cancel invoice", yes: quote ? "Declined" : "Cancel invoice", no: "Back", danger: true })) return;
+    await saveDoc(d.ClientRef, { DocStatus: quote ? "Declined" : "Cancelled" }, `${kindName(d)} ${d.Title} ${quote ? "declined" : "cancelled"}`);
+    S.dirty = false; pageShop();
+  };
+  if ($("#dConvert")) $("#dConvert").onclick = async () => {
+    if (!needSaved()) return;
+    const ref = newRef(), no = nextDocNumber(SHOP.docs, "Invoice", today());
+    const fields = { ...docFields({ ...d, Kind: "Invoice", DocDate: today(), DueDate: addDays(today(), SHOP_CFG.INVOICE_DUE_DAYS), DocStatus: "Unpaid", FromRef: d.ClientRef, FromNo: d.Title, Title: no }, E.lines), ClientRef: ref };
+    await saveDoc(ref, fields, `Invoice ${no} from quotation ${d.Title}`);
+    await saveDoc(d.ClientRef, { DocStatus: "Invoiced", InvoiceRef: ref, InvoiceNo: no }, `Quotation ${d.Title} invoiced`);
+    toast(`Invoice ${no} made from quotation ${d.Title}`); S.dirty = false; location.hash = "#/shop/doc/" + encodeURIComponent(ref);
+  };
+  if ($("#dPay")) $("#dPay").onclick = async () => { if (needSaved()) payInvoice(SHOP.docs.find(x => x.ClientRef === d.ClientRef) || d); };
+}
+/* the SharePoint row for a quotation / invoice */
+function docFields(d, lines) {
+  const t = docTotals(lines, SHOP_CFG.GST_RATE);
+  return { Title: d.Title, Kind: d.Kind, DocDate: d.DocDate, DueDate: d.DueDate || "", CustomerName: String(d.CustomerName || "").trim(), Attn: d.Attn || "", Address: d.Address || "",
+    Phone: d.Phone || "", Email: String(d.Email || "").trim(), HolderRef: d.HolderRef || "", LicenceNo: d.LicenceNo || "", Reference: d.Reference || "", Notes: d.Notes || "",
+    Lines: JSON.stringify(lines.map(l => ({ item: l.item || "", barcode: l.barcode || "", desc: String(l.desc || "").trim(), qty: shNum(l.qty), price: toT(l.price) / 100, taxed: l.taxed !== false,
+      includes: (l.includes || []).map(x => ({ item: x.item, barcode: x.barcode, desc: x.desc, qty: shNum(x.qty) })) }))),
+    Total: t.totalT / 100, GST: t.gstT / 100, DocStatus: d.DocStatus, FromRef: d.FromRef || "", FromNo: d.FromNo || "", PreparedBy: d.PreparedBy || me() };
+}
+async function saveDoc(ref, fields, label) {
+  shopMerge(LISTS.quotes, ref, fields);
+  await enqueue({ kind: "upsert", list: LISTS.quotes, ref, label, fields });
+  return SHOP.docs.find(x => x.ClientRef === ref);
+}
+async function saveEditedDoc() {
+  const E = SHOP.edit, d = E.d;
+  if (!String(d.CustomerName || "").trim()) return toast("Enter the customer's name");
+  if (!E.lines.length) return toast("Add at least one line");
+  if (E.lines.some(l => !String(l.desc || "").trim())) return toast("Every line needs a description");
+  const ref = E.isNew ? newRef() : d.ClientRef;
+  const fields = { ...docFields({ ...d, Title: d.Title || nextDocNumber(SHOP.docs, d.Kind, d.DocDate) }, E.lines), ClientRef: ref };
+  if (!E.isNew) { delete fields.DocStatus; delete fields.PreparedBy; }
+  await saveDoc(ref, fields, `${d.Kind === "Quote" ? "Quotation" : "Invoice"} ${fields.Title}`);
+  toast(`${d.Kind === "Quote" ? "Quotation" : "Invoice"} ${fields.Title} saved`);
+  SHOP.edit = null; S.dirty = false;
+  if (E.isNew) location.hash = "#/shop/doc/" + encodeURIComponent(ref); else pageShop();
+}
+/* An invoice into the till: the same lines (and included items) at the invoice's prices. A firearm becomes one line each, for its serial no. */
+function payInvoice(d) {
+  const c = emptyCart();
+  const push = (it, l) => { const n = l.qty; if (l.control === "Firearm" && n > 1) for (let k = 0; k < n; k++) c.lines.push({ ...l, key: newRef().slice(0, 10), qty: 1 }); else c.lines.push({ ...l, key: newRef().slice(0, 10) }); };
+  for (const l of docLines(d)) {
+    const it = l.item ? SHOP.byRef.get(l.item) : null;
+    push(it, { item: l.item || "", barcode: l.barcode || "", desc: l.desc, dept: it?.Department || "", priceT: toT(l.price), qty: shNum(l.qty), discT: 0, taxed: l.taxed !== false,
+      control: it ? controlOf(it) : "None", service: !it || isService(it), cost: shNum(it?.Cost), serial: "", ptbNo: "", ptbDate: "", inv: true });
+    for (const x of l.includes || []) {
+      const xi = SHOP.byRef.get(x.item);
+      push(xi, { item: x.item || "", barcode: x.barcode || "", desc: x.desc, dept: xi?.Department || "", priceT: 0, qty: shNum(x.qty) * shNum(l.qty), discT: 0, taxed: l.taxed !== false,
+        control: xi ? controlOf(xi) : "None", service: !xi || isService(xi), cost: shNum(xi?.Cost), serial: "", ptbNo: "", ptbDate: "", inv: true, pkg: true });
+    }
+  }
+  Object.assign(c, { holderRef: d.HolderRef || "", custName: d.CustomerName || "", custPhone: d.Phone || "", invRef: d.ClientRef, invNo: d.Title });
+  const go = () => { SHOP.cart = c; saveCart(); S.dirty = false; location.hash = "#/shop"; };
+  if (cart().lines.length) ask("The till already has a sale on it. Replace it with this invoice?", { title: "Take payment", yes: "Replace" }).then(ok => ok && go()); else go();
+}
+
+/* ---------------- printed quotation / invoice (A4, ZD's own layout) ---------------- */
+const DOC_CSS = `@page{size:A4;margin:14mm}body{margin:0;font:12px/1.45 "Segoe UI",Arial,sans-serif;color:#000}table{width:100%;border-collapse:collapse}
+  .lh{display:flex;justify-content:space-between;align-items:flex-start}.nm{font-size:24px;font-weight:800}.legal{color:#666;font-size:14px}.ct td{padding:0 4px;font-weight:700;font-size:12px}
+  .addr{border-bottom:2px solid #000;padding:6px 0 4px;margin:6px 0 14px;font-size:11.5px;color:#444}.to td{vertical-align:top;padding:1px 4px}.ti{text-align:center;text-decoration:underline;font-size:14px;margin:16px 0 10px}
+  .ln th,.ln td{border:1px solid #777;padding:5px 7px;vertical-align:top}.ln th{background:#f0f0f0;font-weight:600}.r{text-align:right}.inc{margin-top:4px;color:#222}
+  .tot{width:42%;margin:0 0 0 auto}.tot td{border:1px solid #777;padding:5px 7px}.tot .g td{font-weight:800}
+  .terms{margin-top:18px}.terms td{padding:2px 6px 2px 0;vertical-align:top}.terms td:first-child{width:150px}.sig{margin-top:28px}.sig .line{width:220px;border-bottom:1px solid #000;height:46px}
+  .paid{display:inline-block;border:2px solid #090;color:#090;font-weight:800;padding:4px 12px;margin-top:10px;transform:rotate(-3deg)}.ft{margin-top:24px;font-size:10.5px;color:#444}`;
+function docDocument(d) {
+  const C = SHOP_CFG, quote = d.Kind === "Quote", paid = d.DocStatus === "Paid", lines = docLines(d), t = docTotals(lines, C.GST_RATE);
+  const anyCtl = lines.some(l => [l.item, ...(l.includes || []).map(i => i.item)].some(r => r && controlOf(SHOP.byRef.get(r) || {}) !== "None"));
+  const heading = quote ? `Quotation No. ${esc(d.Title)}` : `${paid ? "TAX INVOICE" : "PROFORMA INVOICE"} No. ${esc(d.Title)}`;
+  const bank = [["Bank", shopText("BANK_NAME")], ["Account No.", shopText("BANK_ACCOUNT")], ["BSB No.", shopText("BANK_BSB")], ["Account Name", shopText("BANK_ACCOUNT_NAME")]].filter(x => x[1]);
+  const terms = quote ? [["Delivery", shopText("DELIVERY")], ["Terms of Payment", shopText("PAYMENT_TERMS")], ["Delivery Lead Time", shopText("LEAD_TIME")],
+      ["Valid For", d.DueDate ? `${Math.max(0, daysBetween(d.DocDate, d.DueDate))} Days (until ${fmtDate(d.DueDate)})` : ""], ["Subject to", anyCtl ? shopText("SUBJECT_TO") : ""]].filter(x => x[1])
+    : [["Terms of Payment", shopText("PAYMENT_TERMS")], ["Due", d.DueDate ? fmtDate(d.DueDate) : ""]].filter(x => x[1] && !paid);
+  const tr = (rows, cls) => rows.length ? `<table class="${cls}">${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>:&nbsp; ${esc(b)}</td></tr>`).join("")}</table>` : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc((quote ? "Quotation " : "Invoice ") + d.Title)}</title><style>${DOC_CSS}</style></head><body>
+    <div class="lh"><div><div class="nm">${esc(C.NAME)}</div>${C.LEGAL ? `<div class="legal">${esc(C.LEGAL)}</div>` : ""}</div>
+      <table class="ct" style="width:auto">${C.PHONE ? `<tr><td>T:</td><td>${esc(C.PHONE)}</td></tr>` : ""}${C.EMAIL ? `<tr><td>E:</td><td>${esc(C.EMAIL)}</td></tr>` : ""}</table></div>
+    <div class="addr">${esc(C.ADDRESS)}${C.TIN ? ` &nbsp;·&nbsp; TIN ${esc(C.TIN)}` : ""}${C.GST_NO ? ` &nbsp;·&nbsp; GST ${esc(C.GST_NO)}` : ""}</div>
+    <table class="to"><tr><td style="width:55px">To:</td><td><b>${esc(d.CustomerName)}</b>${d.Address ? "<br>" + esc(d.Address).replace(/\n/g, "<br>") : ""}</td><td style="width:220px">Date: ${esc(fmtDate(d.DocDate))}</td></tr>
+      ${d.Attn ? `<tr><td>Attn.:</td><td>${esc(d.Attn)}</td><td>${d.Phone ? "Tel: " + esc(d.Phone) : ""}</td></tr>` : d.Phone ? `<tr><td></td><td></td><td>Tel: ${esc(d.Phone)}</td></tr>` : ""}
+      ${d.LicenceNo ? `<tr><td></td><td>Firearms licence no ${esc(d.LicenceNo)}</td><td></td></tr>` : ""}
+      ${d.Reference || d.FromNo ? `<tr><td></td><td></td><td>${d.Reference ? "Ref: " + esc(d.Reference) : ""}${d.FromNo ? `${d.Reference ? "<br>" : ""}Quotation ${esc(d.FromNo)}` : ""}</td></tr>` : ""}</table>
+    <div class="ti">${heading}</div>
+    <table class="ln"><thead><tr><th style="width:28px"></th><th style="width:110px">Code</th><th>Description</th><th style="width:44px">Qty.</th><th style="width:95px" class="r">Unit Price</th><th style="width:105px" class="r">Amount Total</th></tr></thead><tbody>
+      ${lines.map((l, i) => `<tr><td>${i + 1}.</td><td>${esc(l.barcode || "")}</td><td>${esc(l.desc)}${l.taxed === false ? " <i>(no GST)</i>" : ""}
+          ${l.includes?.length ? `<div class="inc">Includes:<br>${l.includes.map(x => `${shNum(x.qty) * shNum(l.qty)} x ${esc(x.desc)}`).join("<br>")}</div>` : ""}</td>
+        <td class="r">${shNum(l.qty)}</td><td class="r">${kina(toT(l.price))}</td><td class="r">${kina(docLineAmtT(l))}</td></tr>`).join("")}</tbody></table>
+    <table class="tot"><tr><td>Sub Total</td><td class="r">${kina(t.totalT)}</td></tr><tr><td>${Math.round(C.GST_RATE * 100)}% GST</td><td class="r">(Inclusive) ${kina(t.gstT)}</td></tr>
+      <tr class="g"><td>${quote ? "Total" : "Invoice Total"}</td><td class="r">K${kina(t.totalT)}</td></tr></table>
+    ${paid ? `<div class="paid">PAID ${esc(fmtDate(d.PaidDate))}${d.SaleNo ? " · RECEIPT " + esc(d.SaleNo) : ""}</div>` : ""}
+    ${d.Notes ? `<p style="margin-top:14px">${esc(d.Notes).replace(/\n/g, "<br>")}</p>` : ""}
+    ${terms.length ? `<div class="terms"><b>${quote ? "TERMS &amp; CONDITIONS:" : "PAYMENT:"}</b>${tr(terms, "")}</div>` : ""}
+    ${bank.length && !paid ? `<div class="terms"><b>Bank Details:</b>${tr(bank, "")}</div>` : ""}
+    <div class="sig">For &amp; on behalf of<br>${esc(String(C.NAME).toUpperCase())}<div class="line"></div>${esc(staffName(d.PreparedBy))}<br>${esc(shopText("SIGN_TITLE"))}</div>
+    <div class="ft">Prices include GST at ${Math.round(C.GST_RATE * 100)}%.</div></body></html>`;
+}
+
+/* =====================================================================
+   XERO EXPORT (Admin): invoices + each day's till takings -> draft invoices
+   ===================================================================== */
+function pageXero() {
+  const X = SHOP_CFG.XERO;
+  if (!SHOP.xfrom) { const t = today(); SHOP.xfrom = t.slice(0, 8) + "01"; SHOP.xto = t; }
+  const inR = dt => dt >= SHOP.xfrom && dt <= SHOP.xto;
+  const invs = SHOP.docs.filter(d => d.Kind === "Invoice" && d.DocStatus !== "Cancelled" && inR(d.DocDate) && (SHOP.xshow || !d.XeroExported))
+    .sort((a, b) => String(a.DocDate).localeCompare(String(b.DocDate)) || String(a.Title).localeCompare(String(b.Title), undefined, { numeric: true }));
+  const dates = [...new Set(SHOP.sales.filter(s => inR(s.SaleDate) && !s.SourceRef && s.SaleStatus !== "Voided").map(s => s.SaleDate))].sort();
+  const dayRow = date => SHOP.docs.find(x => x.Kind === "TillDay" && x.DocDate === date);
+  const days = dates.map(date => ({ date, lines: tillDayLines(SHOP.sales, date), done: dayRow(date)?.XeroExported || "" })).filter(x => x.lines.length && (SHOP.xshow || !x.done));
+  SHOP.xsel ||= {};
+  const sel = (k, done) => SHOP.xsel[k] ?? !done;          // ticked unless already exported
+  $("#shopBody").innerHTML = `<div class="bar"><label style="margin:0">From<input type="date" id="xf" value="${esc(SHOP.xfrom)}"></label><label style="margin:0">To<input type="date" id="xt" value="${esc(SHOP.xto)}"></label>
+      <label class="chk" style="margin:0;align-self:flex-end"><input type="checkbox" id="xs" ${SHOP.xshow ? "checked" : ""}> Show ones already exported</label><span class="grow"></span>
+      <button class="btn primary" type="button" id="xGo">Download for Xero</button></div>
+    <div class="banner info">Makes a CSV that Xero imports as <b>draft</b> invoices, as PSP HUB does. In Xero: <b>Sales → Invoices → Import</b>, choose the file, and when asked how amounts are entered choose
+      <b>${X.AMOUNTS === "Exclusive" ? "Tax exclusive" : "Tax inclusive"}</b>. Check the drafts in Xero, then approve them. Each day's till takings go as one invoice to <b>${esc(X.CASH_CONTACT)}</b>
+      (POS-date), by department; sales that paid an invoice are left out of it, because the invoice itself goes. Account code <b>${esc(X.ACCOUNT_CODE)}</b>, tax types "${esc(X.TAX_GST)}" / "${esc(X.TAX_NONE)}" (ZD_SHOP.XERO in zd-config.js).</div>
+    <div class="card"><h3>Invoices</h3>${invs.length ? `<table class="rows"><thead><tr><th></th><th>Invoice</th><th>Date</th><th>Customer</th><th>Status</th><th class="r">Total</th><th>Exported</th></tr></thead><tbody>
+      ${invs.map(d => `<tr><td><input type="checkbox" data-x="i:${esc(d.ClientRef)}" ${sel("i:" + d.ClientRef, d.XeroExported) ? "checked" : ""}></td>
+        <td class="mono"><a href="#/shop/doc/${encodeURIComponent(d.ClientRef)}">${esc(d.Title)}</a></td><td>${esc(fmtDate(d.DocDate))}</td><td>${esc(d.CustomerName)}</td><td>${esc(docState(d))}</td>
+        <td class="r">${K(toT(d.Total))}</td><td>${d.XeroExported ? esc(fmtDate(d.XeroExported)) : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No invoices to export in these dates.</div>`}</div>
+    <div class="card"><h3>Till takings (one draft invoice per day)</h3>${days.length ? `<table class="rows"><thead><tr><th></th><th>Day</th><th>Departments</th><th class="r">Takings</th><th>Exported</th></tr></thead><tbody>
+      ${days.map(x => `<tr><td><input type="checkbox" data-x="d:${x.date}" ${sel("d:" + x.date, x.done) ? "checked" : ""}></td><td>${esc(fmtDate(x.date))} <span class="small muted mono">POS-${x.date.replace(/-/g, "")}</span></td>
+        <td class="small">${x.lines.map(r => `${esc(r.dept)}${r.taxed ? "" : " (no GST)"} ${K(r.amountT)}`).join(" · ")}</td><td class="r">${K(x.lines.reduce((a, r) => a + r.amountT, 0))}</td><td>${x.done ? esc(fmtDate(x.done)) : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">No till takings to export in these dates.</div>`}</div>`;
+  $("#xf").onchange = e => { SHOP.xfrom = e.target.value || SHOP.xfrom; pageXero(); };
+  $("#xt").onchange = e => { SHOP.xto = e.target.value || SHOP.xto; pageXero(); };
+  $("#xs").onchange = e => { SHOP.xshow = e.target.checked; SHOP.xsel = {}; pageXero(); };
+  $$("[data-x]").forEach(cb => cb.onchange = () => { SHOP.xsel[cb.dataset.x] = cb.checked; });
+  $("#xGo").onclick = async () => {
+    const pick = $$("[data-x]").filter(cb => cb.checked).map(cb => cb.dataset.x);
+    const pi = invs.filter(d => pick.includes("i:" + d.ClientRef)), pd = days.filter(x => pick.includes("d:" + x.date));
+    if (!pi.length && !pd.length) return toast("Nothing ticked to export");
+    const unpaid = pi.filter(d => d.DocStatus !== "Paid").length;
+    if (unpaid && !await ask(`${unpaid} of the invoices ${unpaid === 1 ? "isn't" : "aren't"} paid yet (proforma). Export ${unpaid === 1 ? "it" : "them"} to Xero too?`, { title: "Unpaid invoices", yes: "Export them too" })) return;
+    const csv = xeroCsv(xeroRows(pi, pd)), a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `ZD Xero draft invoices ${SHOP.xfrom} to ${SHOP.xto}.csv`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    for (const d of pi) await saveDoc(d.ClientRef, { XeroExported: today() }, `Invoice ${d.Title} exported to Xero`);
+    for (const x of pd) { const tot = x.lines.reduce((s, r) => s + r.amountT, 0), gst = x.lines.reduce((s, r) => s + gstT(r.amountT, r.taxed, SHOP_CFG.GST_RATE), 0);
+      await saveDoc("tillday" + x.date.replace(/-/g, ""), { Title: `POS-${x.date.replace(/-/g, "")}`, Kind: "TillDay", DocDate: x.date, Total: tot / 100, GST: gst / 100, XeroExported: today(), DocStatus: "Exported" }, `Till takings ${x.date} exported to Xero`); }
+    logActivity("Shop Xero export", null, null, `${pi.length} invoice${pi.length === 1 ? "" : "s"}${pi.length ? " (" + pi.map(d => d.Title).join(", ") + ")" : ""}, ${pd.length} day${pd.length === 1 ? "" : "s"} of till takings`);
+    SHOP.xsel = {}; toast(`Downloaded: ${pi.length} invoice${pi.length === 1 ? "" : "s"} and ${pd.length} day${pd.length === 1 ? "" : "s"} of till takings - import it into Xero`); pageXero();
   };
 }

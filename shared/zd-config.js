@@ -128,6 +128,7 @@ const ZD_RULES = {
                          or magazines; "warn" = show a warning only
      FIREARM_NEEDS_PTB - a firearm can't be sold without the PTB number
      DISCOUNT_ROLES    - who may change a price or give a discount at the till
+     QUOTE_VALID_DAYS / INVOICE_DUE_DAYS / XERO - quotations, invoices, Xero export
    ===================================================================== */
 const ZD_SHOP = {
   NAME:    "ZD Systems",
@@ -144,5 +145,14 @@ const ZD_SHOP = {
   SERVICE_DEPTS: ["Service 01", "ID"],
   LICENCE_RULE: "block",
   FIREARM_NEEDS_PTB: true,
-  DISCOUNT_ROLES: ["Admin"]
+  DISCOUNT_ROLES: ["Admin"],
+  QUOTE_VALID_DAYS: 30,                  // "Valid for" on quotations
+  INVOICE_DUE_DAYS: 7,                   // due date on invoices
+  // Xero export (draft invoices from a CSV, the same columns as PSP HUB). Check these against ZD's Xero.
+  //   ACCOUNT_CODE - sales account in ZD's chart of accounts     TAX_GST / TAX_NONE - Xero's tax type names
+  //   AMOUNTS      - "Inclusive" (choose "Tax inclusive" when importing) or "Exclusive"
+  //   CASH_CONTACT - the Xero contact each day's till takings go to
+  //   TRACKING_NAME / TRACKING_OPTION - a tracking category, or "" for none
+  XERO: { ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
+          CASH_CONTACT: "Cash Sales", TRACKING_NAME: "", TRACKING_OPTION: "" }
 };
