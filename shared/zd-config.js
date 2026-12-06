@@ -152,7 +152,8 @@ const ZD_SHOP = {
   //   ACCOUNT_CODE - sales account in ZD's chart of accounts     TAX_GST / TAX_NONE - Xero's tax type names
   //   AMOUNTS      - "Inclusive" (choose "Tax inclusive" when importing) or "Exclusive"
   //   CASH_CONTACT - the Xero contact each day's till takings go to
-  //   TRACKING_NAME / TRACKING_OPTION - a tracking category, or "" for none
+  //   TRACKING_NAME - Xero tracking category for the shop (each location's "Xero option", or its name);
+  //                   "" for none. The category and its options must already exist in ZD's Xero.
   XERO: { ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
-          CASH_CONTACT: "Cash Sales", TRACKING_NAME: "", TRACKING_OPTION: "" }
+          CASH_CONTACT: "Cash Sales", TRACKING_NAME: "Location", TRACKING_OPTION: "" }
 };
