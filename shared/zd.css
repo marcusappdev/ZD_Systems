@@ -337,3 +337,12 @@ iframe.rcview{width:100%;height:58vh;border:1px solid var(--line);border-radius:
 .tile{background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:12px;color:var(--muted)}
 .tile b{display:block;font-size:20px;color:var(--text)}
 .progress{height:10px;background:var(--grey-bg);border-radius:5px;overflow:hidden;margin:10px 0 4px}.progress i{display:block;height:100%;background:var(--accent);transition:width .2s}
+/* till: the firearm's serial / permit row and fixed quantities */
+table.cart td{padding-top:10px;padding-bottom:10px}
+table.cart tr.sub td{padding:8px 10px 10px;border-top:0}
+.gunrow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 14px}
+.gunrow label{margin:0}
+.gunrow input{width:100%}
+@media (max-width:700px){.gunrow{grid-template-columns:1fr}}
+table.cart input.money{width:120px}
+.fixedqty{display:inline-block;min-width:40px;text-align:right;font-weight:600;padding:7px 9px}
