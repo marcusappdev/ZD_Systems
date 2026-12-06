@@ -304,7 +304,7 @@ function tillSetup(first) {
   const t = tillSettings();
   openDialog({ title: first ? "Set up this computer as a till" : "Till settings (this computer)", save: "Save",
     body: `${first ? `<p class="small">Each computer that sells needs its own till code. It goes at the start of every receipt number (T1-261206-001), so two tills never give the same number.</p>` : ""}
-      <label>Till code (letters and numbers, e.g. T1)<input name="code" value="${esc(t.code || "T1")}" maxlength="6" required pattern="[A-Za-z0-9]{1,6}"></label>
+      <label>Till code (letters and numbers, e.g. T1)<input type="text" name="code" value="${esc(t.code || "T1")}" maxlength="6" required pattern="[A-Za-z0-9]{1,6}"></label>
       <label>Shop this till is in<select name="loc" required>${shopLocs().length ? locOptions(tillLoc(), { shopsOnly: true }) : `<option value="">(add the shops under Locations first)</option>`}</select></label>
       <label>Usual receipt<select name="receipt">${[["80", "80mm till slip"], ["A4", "A4 tax invoice"], ["none", "No receipt"]].map(([v, n]) => `<option value="${v}" ${t.receipt === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <label class="chk"><input type="checkbox" name="openOnTill" ${t.openOnTill ? "checked" : ""}> Open the app on the till on this computer</label>
@@ -383,14 +383,14 @@ function pageTill() {
         ${SHOP.items.length ? "" : `<p class="small muted" style="margin:8px 0 0">No items yet. ${isAdmin() ? `Load them from MYOB under <a href="#/shop/import">Import items</a>.` : "Ask an Admin to import the item list."}</p>`}</div>
       <div class="card rowlist">${c.lines.length ? `<table class="rows cart"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Discount</th><th class="r">Amount</th><th></th></tr></thead><tbody>
         ${c.lines.map(l => `<tr data-k="${esc(l.key)}"><td><b>${esc(l.desc)}</b> ${l.control === "Firearm" ? `<span class="tag bad">Firearm</span>` : l.control === "Licence" ? `<span class="tag warn">Licence needed</span>` : ""}${l.taxed ? "" : ` <span class="tag">no GST</span>`}
-            <div class="small muted mono">${esc(l.barcode)}</div></td>
-          <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-f="qty" ${l.control === "Firearm" || l.inv ? "disabled" : ""}></td>
-          <td class="r">${dis && !l.inv ? `<input class="money" data-f="price" value="${kina(l.priceT)}" inputmode="decimal">` : l.pkg ? `<span class="small muted">included</span>` : K(l.priceT)}</td>
-          <td class="r">${dis && !l.inv ? `<input class="money" data-f="disc" value="${l.discT ? kina(l.discT) : ""}" placeholder="0.00" inputmode="decimal">` : l.discT ? K(l.discT) : "—"}</td>
+            <div class="small muted">Code <span class="mono">${esc(l.barcode)}</span></div></td>
+          <td class="r">${l.control === "Firearm" || l.inv ? `<span class="fixedqty" title="${l.control === "Firearm" ? "One line per firearm, for its serial number" : "From the invoice"}">${l.qty}</span>` : `<input class="qty" type="number" min="1" step="1" value="${l.qty}" data-f="qty">`}</td>
+          <td class="r">${dis && !l.inv ? `<input type="text" class="money" data-f="price" value="${kina(l.priceT)}" inputmode="decimal">` : l.pkg ? `<span class="small muted">included</span>` : K(l.priceT)}</td>
+          <td class="r">${dis && !l.inv ? `<input type="text" class="money" data-f="disc" value="${l.discT ? kina(l.discT) : ""}" placeholder="0.00" inputmode="decimal">` : l.discT ? K(l.discT) : "—"}</td>
           <td class="r"><b>${l.pkg ? "" : K(lineT(l))}</b></td><td>${l.inv ? "" : `<button class="btn sm danger" type="button" data-del title="Remove">✕</button>`}</td></tr>
-          ${l.control === "Firearm" ? `<tr data-k="${esc(l.key)}" class="sub"><td colspan="6"><div class="grid3 gunrow">
-            <label>Serial no<input data-f="serial" value="${esc(l.serial)}" autocomplete="off"></label>
-            <label>Permit to Buy no${SHOP_CFG.FIREARM_NEEDS_PTB ? "" : " (optional)"}<input data-f="ptbNo" value="${esc(l.ptbNo)}" autocomplete="off"></label>
+          ${l.control === "Firearm" ? `<tr data-k="${esc(l.key)}" class="sub"><td colspan="6"><div class="gunrow">
+            <label>Serial no<input type="text" data-f="serial" value="${esc(l.serial)}" autocomplete="off"></label>
+            <label>Permit to Buy no${SHOP_CFG.FIREARM_NEEDS_PTB ? "" : " (optional)"}<input type="text" data-f="ptbNo" value="${esc(l.ptbNo)}" autocomplete="off"></label>
             <label>Permit to Buy date<input type="date" data-f="ptbDate" value="${esc(l.ptbDate)}"></label></div></td></tr>` : ""}`).join("")}
         </tbody></table>` : `<div class="empty">Scan an item to start a sale.</div>`}</div>
     </div>
@@ -423,7 +423,7 @@ function tillSide() {
           + (ls.length > 6 ? `<li class="muted">… and ${ls.length - 6} more</li>` : "") : `<li class="muted">No licences in the register.</li>`}</ul>`
       : `<label>Licence holder ${needs ? `<span class="tag warn">needed</span>` : `<span class="muted">(optional)</span>`}<input type="search" id="hs" placeholder="Name, licence no or phone…" autocomplete="off"></label>
         <div id="hsr" class="picklist"></div>
-        ${needs ? "" : `<div class="grid2"><label>Or customer name<input id="cn" value="${esc(c.custName)}" autocomplete="off"></label><label>Phone<input id="cp" value="${esc(c.custPhone)}" autocomplete="off"></label></div>`}
+        ${needs ? "" : `<div class="grid2"><label>Or customer name<input type="text" id="cn" value="${esc(c.custName)}" autocomplete="off"></label><label>Phone<input type="text" id="cp" value="${esc(c.custPhone)}" autocomplete="off"></label></div>`}
         ${canEdit() ? `<p class="small muted" style="margin:0">Not in the register? <a href="#/newholder">Add the licence holder</a>, then come back - the sale is kept.</p>` : ""}`}</div>
     <div class="card totals">
       ${chk.block.length || chk.warn.length ? `<ul class="checks">${chk.block.map(m => `<li class="block">${esc(m)}</li>`).join("")}${chk.warn.map(m => `<li class="warn">${esc(m)}</li>`).join("")}</ul>` : ""}
@@ -464,8 +464,8 @@ function openPay() {
   openDialog({ title: "Payment", save: "Complete sale",
     body: `<div class="paytot"><span>Total</span><b>${K(tot.totalT)}</b></div>
       <div class="chips" id="pMeth">${SHOP_CFG.PAY_METHODS.map(m => `<button type="button" class="chip ${m === method ? "on" : ""}" data-m="${esc(m)}">${esc(m)}</button>`).join("")}</div>
-      <div class="grid2" style="margin-top:12px"><label>Amount (K)<input id="pAmt" class="money big" inputmode="decimal" autocomplete="off" style="max-width:none"></label>
-        <label id="pRefL">Reference <span class="muted">(card slip, transfer or cheque no)</span><input id="pRef" autocomplete="off"></label></div>
+      <div class="grid2" style="margin-top:12px"><label>Amount (K)<input type="text" id="pAmt" class="money big" inputmode="decimal" autocomplete="off" style="max-width:none"></label>
+        <label id="pRefL">Reference <span class="muted">(card slip, transfer or cheque no)</span><input type="text" id="pRef" autocomplete="off"></label></div>
       <div class="bar" style="margin:0"><button type="button" class="btn" id="pAdd">Add this payment</button><span class="small muted">For a split payment, add each part.</span></div>
       <ul class="plain" id="pList"></ul>
       <div class="paysum" id="pSum"></div>
@@ -653,15 +653,15 @@ function itemDialog(it) {
   const moves = isNew ? [] : SHOP.moves.filter(m => m.ItemRef === it.ClientRef).sort((a, b) => String(b.MoveDate).localeCompare(String(a.MoveDate))).slice(0, 8);
   openDialog({ title: isNew ? "New item" : it.Title, save: "Save",
     extra: isNew ? "" : `<button type="button" class="btn" id="adjBtn">Adjust stock</button>`,
-    body: `<div class="grid2"><label>Barcode<input name="Barcode" value="${esc(it.Barcode || "")}" required autocomplete="off"></label>
-        <label>Department<input name="Department" value="${esc(it.Department || "")}" list="deptList" required></label></div>
+    body: `<div class="grid2"><label>Barcode<input type="text" name="Barcode" value="${esc(it.Barcode || "")}" required autocomplete="off"></label>
+        <label>Department<input type="text" name="Department" value="${esc(it.Department || "")}" list="deptList" required></label></div>
       <datalist id="deptList">${depts().map(d => `<option value="${esc(d)}">`).join("")}</datalist>
-      <label>Description (on the receipt)<input name="Title" value="${esc(it.Title || "")}" required maxlength="80"></label>
+      <label>Description (on the receipt)<input type="text" name="Title" value="${esc(it.Title || "")}" required maxlength="80"></label>
       <label>Longer description<textarea name="ExtendedDesc">${esc(it.ExtendedDesc || "")}</textarea></label>
-      <div class="grid3"><label>Brand / make<input name="Brand" value="${esc(it.Brand || "")}"></label><label>Firearm type code<input name="TypeCode" value="${esc(it.TypeCode || "")}" placeholder="e.g. PSA"></label>
-        <label>Category<input name="Category1" value="${esc(it.Category1 || "")}"></label></div>
-      <div class="grid3"><label>Price incl GST (K)<input name="Sell" value="${it.Sell != null ? kina(toT(it.Sell)) : ""}" inputmode="decimal" required></label>
-        <label>Cost excl GST (K)<input name="Cost" value="${it.Cost != null ? kina(toT(it.Cost)) : ""}" inputmode="decimal"></label>
+      <div class="grid3"><label>Brand / make<input type="text" name="Brand" value="${esc(it.Brand || "")}"></label><label>Firearm type code<input type="text" name="TypeCode" value="${esc(it.TypeCode || "")}" placeholder="e.g. PSA"></label>
+        <label>Category<input type="text" name="Category1" value="${esc(it.Category1 || "")}"></label></div>
+      <div class="grid3"><label>Price incl GST (K)<input type="text" name="Sell" value="${it.Sell != null ? kina(toT(it.Sell)) : ""}" inputmode="decimal" required></label>
+        <label>Cost excl GST (K)<input type="text" name="Cost" value="${it.Cost != null ? kina(toT(it.Cost)) : ""}" inputmode="decimal"></label>
         <label>GST${sel("TaxCode", [["GST", "GST 10%"], ["N-T", "No GST"]], it.TaxCode || "GST")}</label></div>
       <div class="grid3"><label>Licence check${sel("Control", [["", `Automatic (${ctlAuto === "Firearm" ? "firearm" : ctlAuto === "Licence" ? "licence needed" : "none"} for this department)`], ["Firearm", "Firearm - serial + PTB"], ["Licence", "Licence needed"], ["None", "None"]], it.Control || "")}</label>
         <label>Stock${sel("Service", [["", "Kept in stock"], ["Yes", "Service - no stock"]], it.Service || "")}</label>
@@ -691,7 +691,7 @@ function adjustDialog(it) {
   openDialog({ title: `Adjust stock · ${it.Title}`, save: "Save adjustment",
     body: `<label>Location<select id="adjLoc">${locOptions(loc)}</select></label><p>On hand there now: <b id="adjNow">${q}</b></p>
       <div class="grid2"><label>Change by (+ adds, - removes)<input name="Qty" type="number" step="1" id="adjQ" autocomplete="off"></label><label>Or set on hand to<input type="number" step="1" id="adjSet" autocomplete="off"></label></div>
-      <div class="grid2"><label>Reason<select name="Reason">${ADJ_REASONS.map(r => `<option>${r}</option>`).join("")}</select></label><label>Note<input name="Note" autocomplete="off"></label></div>`,
+      <div class="grid2"><label>Reason<select name="Reason">${ADJ_REASONS.map(r => `<option>${r}</option>`).join("")}</select></label><label>Note<input type="text" name="Note" autocomplete="off"></label></div>`,
     onSubmit: async f => {
       const set = $("#adjSet").value.trim(), d = set !== "" ? Math.round(shNum(set)) - q : Math.round(shNum(f.Qty));
       if (!d) { toast("No change entered"); return false; }
@@ -731,10 +731,10 @@ function pageStock() {
       <label style="max-width:320px">Received at<select id="rloc">${locOptions(R.loc)}</select></label>
       <div class="scanwrap"><input id="rscan" class="scan" type="search" autocomplete="off" placeholder="Scan or search the items received…"><div id="rsugg" class="sugg" hidden></div></div>
       ${R.lines.length ? `<table class="rows" style="margin-top:10px"><thead><tr><th>Item</th><th class="r">On hand there</th><th class="r">Received</th><th class="r">Cost each excl GST (K)</th><th></th></tr></thead><tbody>
-        ${R.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}; return `<tr><td><b>${esc(it.Title)}</b> <span class="small muted mono">${esc(it.Barcode)}</span></td><td class="r">${onHand(it, R.loc)}</td>
-          <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-rq="${i}"></td><td class="r"><input class="money" value="${kina(toT(l.cost))}" data-rc="${i}" inputmode="decimal"></td>
+        ${R.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}; return `<tr><td><b>${esc(it.Title)}</b> <span class="small muted">Code <span class="mono">${esc(it.Barcode)}</span></span></td><td class="r">${onHand(it, R.loc)}</td>
+          <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-rq="${i}"></td><td class="r"><input type="text" class="money" value="${kina(toT(l.cost))}" data-rc="${i}" inputmode="decimal"></td>
           <td><button class="btn sm danger" type="button" data-rdel="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>
-        <div class="grid2" style="margin-top:12px"><label>Supplier and invoice / docket no<input id="rref" value="${esc(R.ref)}" autocomplete="off"></label>
+        <div class="grid2" style="margin-top:12px"><label>Supplier and invoice / docket no<input type="text" id="rref" value="${esc(R.ref)}" autocomplete="off"></label>
           <label class="chk" style="margin-top:22px"><input type="checkbox" id="rupd" ${R.updCost ? "checked" : ""}> Update each item's cost to the cost entered here</label></div>
         <button class="btn primary" type="button" id="rpost">Add ${R.lines.reduce((a, l) => a + l.qty, 0)} to stock</button> <button class="btn" type="button" id="rclear">Clear</button>`
       : `<p class="small muted" style="margin:8px 0 0">Scan each item in the delivery; scanning again adds one more.</p>`}</div>
@@ -856,7 +856,7 @@ function refundDialog(s) {
         <td class="r"><input class="qty" type="number" min="0" max="${l.left}" step="1" value="${l.left}" name="q${l.i}"></td>
         <td>${l.noStock ? `<span class="small muted">service</span>` : `<label class="chk" style="margin:0"><input type="checkbox" name="rs${l.i}" checked> Yes</label>`}</td></tr>`).join("")}</tbody></table>
       <div class="grid2" style="margin-top:12px"><label>Refund by<select name="method">${[...new Set([...pays.map(p => p.method), ...SHOP_CFG.PAY_METHODS])].map(m => `<option>${esc(m)}</option>`).join("")}</select></label>
-        <label>Reason<input name="reason" required autocomplete="off"></label></div>
+        <label>Reason<input type="text" name="reason" required autocomplete="off"></label></div>
       ${shopLocs().length > 1 ? `<label>Returned at (items back on the shelf there)<select name="loc">${locOptions(tillSettings().loc ? tillLoc() : s.LocRef || defLoc(), { shopsOnly: true })}</select></label>` : ""}
       <label class="chk"><input type="checkbox" name="print" checked> Print a refund slip (80mm)</label>`,
     onSubmit: async f => {
@@ -1109,7 +1109,7 @@ function shopText(key) {
 function docSettings() {
   openDialog({ title: "Quote and invoice settings", save: "Save",
     body: `<p class="small muted">Printed on quotations and invoices. Kept in SharePoint (the ${esc(LISTS.codes)} list), so the bank details never go into the public code.</p>
-      ${SHOP_TEXT.map(([k, n]) => `<label>${esc(n)}<input name="${k}" value="${esc(shopText(k))}" maxlength="250" autocomplete="off"></label>`).join("")}`,
+      ${SHOP_TEXT.map(([k, n]) => `<label>${esc(n)}<input type="text" name="${k}" value="${esc(shopText(k))}" maxlength="250" autocomplete="off"></label>`).join("")}`,
     onSubmit: async f => {
       if (S.missing.includes(LISTS.codes)) { toast(`The ${LISTS.codes} list isn't set up - run the set-up script`); return false; }
       for (const [k] of SHOP_TEXT) {
@@ -1185,14 +1185,14 @@ function pageDoc() {
     <div class="cols"><div class="card"><h3>Customer</h3>
         ${locked ? "" : `<label>Fill in from a licence holder<input type="search" id="dh" placeholder="Name, licence no or phone…" autocomplete="off"></label><div id="dhr" class="picklist"></div>`}
         ${h ? `<p class="small">Licence holder <b>${esc(fullName(h))}</b> · licence no <b class="mono">${esc(h.LicenceNo || "none")}</b> ${locked ? "" : `<a href="#" id="dhx">unlink</a>`}</p>` : hasCtl ? `<p class="small" style="color:var(--warn)">Firearms, ammunition or magazines are on this ${quote ? "quotation" : "invoice"}: link the licence holder (it's checked again when it's paid).</p>` : ""}
-        <div class="grid2"><label>Name (company or person) *<input data-d="CustomerName" value="${esc(d.CustomerName)}" ${ro}></label><label>Attention<input data-d="Attn" value="${esc(d.Attn)}" ${ro} placeholder="e.g. Marcus Scully, Manager"></label></div>
+        <div class="grid2"><label>Name (company or person) *<input type="text" data-d="CustomerName" value="${esc(d.CustomerName)}" ${ro}></label><label>Attention<input type="text" data-d="Attn" value="${esc(d.Attn)}" ${ro} placeholder="e.g. Marcus Scully, Manager"></label></div>
         <label>Address<textarea data-d="Address" rows="2" ${ro}>${esc(d.Address)}</textarea></label>
-        <div class="grid2"><label>Phone<input data-d="Phone" value="${esc(d.Phone)}" ${ro}></label><label>Email (Xero contact)<input data-d="Email" value="${esc(d.Email)}" ${ro}></label></div></div>
+        <div class="grid2"><label>Phone<input type="text" data-d="Phone" value="${esc(d.Phone)}" ${ro}></label><label>Email (Xero contact)<input type="text" data-d="Email" value="${esc(d.Email)}" ${ro}></label></div></div>
       <div class="card"><h3>Details</h3>
         ${shopLocs().length > 1 ? `<label>Shop<select data-d="LocRef" ${ro}>${locOptions(d.LocRef || defLoc(), { shopsOnly: true })}</select></label>` : ""}
         <div class="grid2"><label>Date<input type="date" data-d="DocDate" value="${esc(d.DocDate)}" ${ro || (E.isNew ? "" : "disabled")}></label>
           <label>${quote ? "Valid until" : "Due"}<input type="date" data-d="DueDate" value="${esc(d.DueDate)}" ${ro}></label></div>
-        <label>Reference / order no<input data-d="Reference" value="${esc(d.Reference)}" ${ro}></label>
+        <label>Reference / order no<input type="text" data-d="Reference" value="${esc(d.Reference)}" ${ro}></label>
         <label>Notes (printed)<textarea data-d="Notes" rows="2" ${ro}>${esc(d.Notes)}</textarea></label>
         ${E.isNew ? `<p class="small muted">The number (${esc(nextDocNumber(SHOP.docs, d.Kind, d.DocDate))}) is given when it's saved.</p>` : ""}</div></div>
     <div class="card scancard"><h3>Lines</h3>
@@ -1201,9 +1201,9 @@ function pageDoc() {
           <button class="btn sm" type="button" id="dText">+ Line without an item (e.g. a service)</button></div>`}
       ${E.lines.length ? `<table class="rows cart" style="margin-top:10px"><thead><tr><th>Code</th><th>Description</th><th class="r">Qty</th><th class="r">Unit price incl GST</th><th class="r">Amount</th><th></th></tr></thead><tbody>
         ${E.lines.map((l, i) => `<tr><td class="mono small">${esc(l.barcode || "")}</td>
-          <td><input data-l="${i}" data-f="desc" value="${esc(l.desc)}" ${ro}>${l.taxed === false ? `<span class="tag">no GST</span>` : ""}</td>
+          <td><input type="text" data-l="${i}" data-f="desc" value="${esc(l.desc)}" ${ro}>${l.taxed === false ? `<span class="tag">no GST</span>` : ""}</td>
           <td class="r"><input class="qty" type="number" min="1" step="1" data-l="${i}" data-f="qty" value="${shNum(l.qty)}" ${ro}></td>
-          <td class="r"><input class="money" data-l="${i}" data-f="price" value="${kina(toT(l.price))}" inputmode="decimal" ${ro}></td>
+          <td class="r"><input type="text" class="money" data-l="${i}" data-f="price" value="${kina(toT(l.price))}" inputmode="decimal" ${ro}></td>
           <td class="r"><b data-amt="${i}">${K(docLineAmtT(l))}</b></td>
           <td class="nowrap">${locked ? "" : `<button class="btn sm" type="button" data-inc="${i}" title="Add items included in this line's price">+ Includes</button> <button class="btn sm danger" type="button" data-ldel="${i}">✕</button>`}</td></tr>
           ${(l.includes || []).map((x, j) => `<tr class="sub"><td class="mono small">${esc(x.barcode || "")}</td><td class="small">includes: <b>${esc(x.desc)}</b></td>
@@ -1433,14 +1433,14 @@ function pageLocations() {
 function locDialog(l) {
   const isNew = !l; l = l || { LocType: "Shop", Active: "Yes", SortOrder: (SHOP.locs.length + 1) * 10 };
   openDialog({ title: isNew ? "New location" : l.Title, save: "Save",
-    body: `<div class="grid2"><label>Name *<input name="Title" value="${esc(l.Title || "")}" required placeholder="e.g. Gordons"></label>
-        <label>Short code (on till-takings numbers)<input name="LocCode" value="${esc(l.LocCode || "")}" maxlength="5" pattern="[A-Za-z0-9]{1,5}" placeholder="e.g. GOR"></label></div>
+    body: `<div class="grid2"><label>Name *<input type="text" name="Title" value="${esc(l.Title || "")}" required placeholder="e.g. Gordons"></label>
+        <label>Short code (on till-takings numbers)<input type="text" name="LocCode" value="${esc(l.LocCode || "")}" maxlength="5" pattern="[A-Za-z0-9]{1,5}" placeholder="e.g. GOR"></label></div>
       <div class="grid3"><label>Type<select name="LocType"><option ${l.LocType !== "Warehouse" ? "selected" : ""}>Shop</option><option ${l.LocType === "Warehouse" ? "selected" : ""}>Warehouse</option></select></label>
         <label>Order in lists<input name="SortOrder" type="number" step="1" value="${shNum(l.SortOrder)}"></label>
         <label>In use<select name="Active"><option value="Yes">Yes</option><option value="No" ${l.Active === "No" ? "selected" : ""}>No</option></select></label></div>
       <label>Address (printed on this shop's receipts and documents)<textarea name="Address" rows="2">${esc(l.Address || "")}</textarea></label>
-      <div class="grid2"><label>Phone<input name="Phone" value="${esc(l.Phone || "")}"></label>
-        <label>Xero tracking option (shops)<input name="XeroOption" value="${esc(l.XeroOption || "")}" placeholder="the name, if blank"></label></div>`,
+      <div class="grid2"><label>Phone<input type="text" name="Phone" value="${esc(l.Phone || "")}"></label>
+        <label>Xero tracking option (shops)<input type="text" name="XeroOption" value="${esc(l.XeroOption || "")}" placeholder="the name, if blank"></label></div>`,
     onSubmit: async f => {
       if (SHOP.missing.includes(LISTS.locations)) { toast(`The ${LISTS.locations} list isn't set up - run the set-up script`); return false; }
       if (!isNew && f.Active === "No" && SHOP.items.some(it => onHand(it, l.ClientRef) > 0) && !await ask(`${l.Title} still has stock on the records. Take it out of use anyway? (Transfer the stock out first.)`, { yes: "Take out of use", danger: true })) return false;
@@ -1519,13 +1519,13 @@ function newTransfer() {
   if (locsActive().length < 2) { $("#shopBody").innerHTML = `<div class="card empty">Transfers need at least two locations.${isAdmin() ? ` Add them under <a href="#/shop/locations">Locations</a>.` : ""}</div>`; return; }
   $("#shopBody").innerHTML = `<div class="bar"><h2>New transfer</h2><span class="grow"></span><a class="btn" href="#/shop/transfers">Back to transfers</a></div>
     <div class="card"><div class="grid3"><label>From<select id="trFrom">${locOptions(T.from)}</select></label><label>To<select id="trTo">${locOptions(T.to)}</select></label>
-      <label>Notes (driver, vehicle…)<input id="trNotes" value="${esc(T.notes)}" autocomplete="off"></label></div></div>
+      <label>Notes (driver, vehicle…)<input type="text" id="trNotes" value="${esc(T.notes)}" autocomplete="off"></label></div></div>
     <div class="card scancard"><div class="scanwrap"><input id="trScan" class="scan" type="search" autocomplete="off" placeholder="Scan or search the items to send…"><div id="trSugg" class="sugg" hidden></div></div>
       ${T.lines.length ? `<table class="rows cart" style="margin-top:10px"><thead><tr><th>Item</th><th class="r">At ${esc(locName(T.from))}</th><th class="r">Send</th><th>Serial no</th><th></th></tr></thead><tbody>
         ${T.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}, gun = controlOf(it) === "Firearm";
-          return `<tr><td><b>${esc(it.Title || l.desc)}</b> ${tagFor(it)}<div class="small muted mono">${esc(it.Barcode || "")}</div></td><td class="r">${onHand(it, T.from)}</td>
+          return `<tr><td><b>${esc(it.Title || l.desc)}</b> ${tagFor(it)}<div class="small muted">Code <span class="mono">${esc(it.Barcode || "")}</span></div></td><td class="r">${onHand(it, T.from)}</td>
           <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-tq="${i}" ${gun ? "disabled" : ""}></td>
-          <td>${gun ? `<input data-ts="${i}" value="${esc(l.serial || "")}" placeholder="required" autocomplete="off">` : ""}</td><td><button class="btn sm danger" type="button" data-tdel="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>
+          <td>${gun ? `<input type="text" data-ts="${i}" value="${esc(l.serial || "")}" placeholder="required" autocomplete="off">` : ""}</td><td><button class="btn sm danger" type="button" data-tdel="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>
         <div class="bar" style="margin-top:12px"><span class="grow"></span><button class="btn" type="button" id="trClear">Clear</button>
           <button class="btn primary" type="button" id="trSend">Send ${T.lines.reduce((a, l) => a + l.qty, 0)} unit(s) to ${esc(locName(T.to))}</button></div>`
       : `<p class="small muted" style="margin:8px 0 0">Scan each item being sent; scanning again adds one more. Firearms go one line each, with the serial number.</p>`}</div>`;
