@@ -19,8 +19,13 @@
      ZD_Sales       one row per sale or refund; its lines and payments are
                     kept as JSON on the row, so a sale is saved in one go
      ZD_StockMoves  deliveries, adjustments and stock-take corrections
-     ZD_Quotes      quotations and invoices (Kind), lines as JSON; also a
-                    "TillDay" row for each day's takings sent to Xero
+     ZD_Quotes      quotations, invoices and stock transfers (Kind), lines as
+                    JSON; also a "TillDay" row for each day's takings sent to Xero
+     ZD_Locations   the shops and warehouses. Every sale, stock movement and
+                    document carries its location (LocRef); stock is worked out
+                    per location. A till belongs to a shop; warehouses only hold
+                    stock (receive, transfer, count). Rows from before locations
+                    existed count at the first shop in the list.
    Stock on hand = OpeningQty + stock moves - quantities sold (+ refunds
    put back on the shelf). Nothing is ever overwritten, so two tills, or a
    till working offline, can't lose each other's sales.
@@ -50,7 +55,7 @@ const SHOP_CFG = Object.assign({
 }, typeof ZD_SHOP === "object" ? ZD_SHOP : {});
 SHOP_CFG.XERO = Object.assign({ ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
   CASH_CONTACT: "Cash Sales", TRACKING_NAME: "", TRACKING_OPTION: "" }, SHOP_CFG.XERO || {});
-if (typeof LISTS === "object") Object.assign(LISTS, { items: L("Items"), sales: L("Sales"), moves: L("StockMoves"), quotes: L("Quotes") });
+if (typeof LISTS === "object") Object.assign(LISTS, { items: L("Items"), sales: L("Sales"), moves: L("StockMoves"), quotes: L("Quotes"), locations: L("Locations") });
 
 /* ---------------- money, barcodes, totals (no screen code - tested in tests/zd-shop.test.js) ---------------- */
 const shNum = v => { const n = Number(v); return v === "" || v == null || !isFinite(n) ? 0 : n; };
@@ -81,14 +86,29 @@ function saleLines(s) {
   return a;
 }
 const salePays = s => { try { return JSON.parse(s?.Payments || "[]"); } catch { return []; } };
-/* item ClientRef -> quantity on hand */
-function onHandMap(items, sales, moves) {
-  const m = new Map(items.map(i => [i.ClientRef, shNum(i.OpeningQty)]));
-  for (const mv of moves) if (m.has(mv.ItemRef)) m.set(mv.ItemRef, m.get(mv.ItemRef) + shNum(mv.Qty));
+/* item ClientRef -> location -> quantity on hand. A row with no location (made before locations
+   were set up) counts at defLoc, the first shop. */
+function stockMap(items, sales, moves, defLoc = "") {
+  const m = new Map(items.map(i => [i.ClientRef, new Map()]));
+  const add = (item, loc, q) => { const x = m.get(item); if (!x || !q) return; loc = loc || defLoc; x.set(loc, (x.get(loc) || 0) + q); };
+  for (const i of items) add(i.ClientRef, i.OpeningLoc, shNum(i.OpeningQty));
+  for (const mv of moves) add(mv.ItemRef, mv.LocRef, shNum(mv.Qty));
   for (const s of sales) {
     if (s.SaleStatus === "Voided") continue;
-    for (const l of saleLines(s)) if (!l.noStock && m.has(l.item)) m.set(l.item, m.get(l.item) - shNum(l.qty));
+    for (const l of saleLines(s)) if (!l.noStock) add(l.item, s.LocRef, -shNum(l.qty));
   }
+  return m;
+}
+/* item ClientRef -> quantity on hand everywhere */
+function onHandMap(items, sales, moves) {
+  const out = new Map();
+  for (const [k, v] of stockMap(items, sales, moves)) out.set(k, [...v.values()].reduce((a, b) => a + b, 0));
+  return out;
+}
+/* item ClientRef -> quantity sent on transfers not yet received */
+function inTransitMap(docs) {
+  const m = new Map();
+  for (const d of docs) if (d.Kind === "Transfer" && d.DocStatus === "In transit") for (const l of (() => { try { return JSON.parse(d.Lines || "[]"); } catch { return []; } })()) m.set(l.item, (m.get(l.item) || 0) + shNum(l.qty));
   return m;
 }
 /* Payments: change can only come out of cash */
@@ -165,13 +185,13 @@ function importPlan(rows, items) {
 /* =====================================================================
    STATE AND DATA
    ===================================================================== */
-const SHOP = { loaded: false, items: [], sales: [], moves: [], docs: [], edit: null, dq: "", dfilter: "open", xsel: null, xshow: false, at: "", offline: false, missing: [], err: null, cart: null,
+const SHOP = { loaded: false, items: [], sales: [], moves: [], docs: [], locs: [], iloc: "", rloc: "", tq: "", tfilter: "transit", tr: null, edit: null, dq: "", dfilter: "open", xsel: null, xshow: false, at: "", offline: false, missing: [], err: null, cart: null,
   byBc: new Map(), byRef: new Map(), stock: new Map(), iq: "", idept: "", ifilter: "all", from: "", to: "", sq: "", rep: "takings", rdept: "", recv: null, take: null };
-const shopArr = list => list === LISTS.items ? SHOP.items : list === LISTS.sales ? SHOP.sales : list === LISTS.moves ? SHOP.moves : list === LISTS.quotes ? SHOP.docs : null;
+const shopArr = list => list === LISTS.items ? SHOP.items : list === LISTS.sales ? SHOP.sales : list === LISTS.moves ? SHOP.moves : list === LISTS.quotes ? SHOP.docs : list === LISTS.locations ? SHOP.locs : null;
 const shopClean = r => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_")));
 const notLocal = r => !String(r.id).startsWith("local-");
 const shopSnap = () => kvSet("shopsnap", { items: SHOP.items.filter(notLocal).map(shopClean), sales: SHOP.sales.filter(notLocal).map(shopClean),
-  moves: SHOP.moves.filter(notLocal).map(shopClean), docs: SHOP.docs.filter(notLocal).map(shopClean), at: SHOP.at }).catch(() => {});
+  moves: SHOP.moves.filter(notLocal).map(shopClean), docs: SHOP.docs.filter(notLocal).map(shopClean), locs: SHOP.locs.filter(notLocal).map(shopClean), at: SHOP.at }).catch(() => {});
 function shopMerge(list, ref, fields) {
   const arr = shopArr(list); if (!arr) return null;
   let row = arr.find(r => r.ClientRef === ref);
@@ -184,14 +204,14 @@ async function shopLoad() {
   try {
     if (!online()) throw Object.assign(new Error("offline"), { kind: "offline" });
     if (!DEMO && !siteId) await getSite();
-    const [items, sales, moves, docs] = await Promise.all([soft(listItems(LISTS.items), LISTS.items), soft(listItems(LISTS.sales), LISTS.sales),
-      soft(listItems(LISTS.moves), LISTS.moves), soft(listItems(LISTS.quotes), LISTS.quotes)]);
-    Object.assign(SHOP, { items, sales, moves, docs, at: new Date().toISOString(), offline: false });
+    const [items, sales, moves, docs, locs] = await Promise.all([soft(listItems(LISTS.items), LISTS.items), soft(listItems(LISTS.sales), LISTS.sales),
+      soft(listItems(LISTS.moves), LISTS.moves), soft(listItems(LISTS.quotes), LISTS.quotes), soft(listItems(LISTS.locations), LISTS.locations)]);
+    Object.assign(SHOP, { items, sales, moves, docs, locs, at: new Date().toISOString(), offline: false });
     shopSnap();
   } catch (e) {
     if (!isNetErr(e)) SHOP.err = e;
     const snap = await kvGet("shopsnap").catch(() => null);
-    if (snap) Object.assign(SHOP, { items: snap.items || [], sales: snap.sales || [], moves: snap.moves || [], docs: snap.docs || [], at: snap.at, offline: true });
+    if (snap) Object.assign(SHOP, { items: snap.items || [], sales: snap.sales || [], moves: snap.moves || [], docs: snap.docs || [], locs: snap.locs || [], at: snap.at, offline: true });
   }
   for (const op of await qMine()) if (op.kind === "upsert" && shopArr(op.list)) shopMerge(op.list, op.ref, op.fields);
   SHOP.loaded = true; shopIndex();
@@ -199,11 +219,24 @@ async function shopLoad() {
 function shopIndex() {
   SHOP.byBc = new Map(); SHOP.byRef = new Map();
   for (const it of SHOP.items) { SHOP.byRef.set(it.ClientRef, it); const k = bcKey(it.Barcode); if (k && !(SHOP.byBc.has(k) && it.Inactive === "Yes")) SHOP.byBc.set(k, it); }
-  SHOP.stock = onHandMap(SHOP.items, SHOP.sales, SHOP.moves);
+  SHOP.stock = stockMap(SHOP.items, SHOP.sales, SHOP.moves, defLoc());
+  SHOP.transit = inTransitMap(SHOP.docs);
 }
-const onHand = it => SHOP.stock.get(it?.ClientRef) ?? 0;
+/* stock of an item at one location, or everywhere when no location is given */
+const onHand = (it, loc) => { const x = SHOP.stock.get(it?.ClientRef); if (!x) return 0; if (loc) return x.get(loc) || 0; let t = 0; for (const v of x.values()) t += v; return t; };
+/* ---- locations ---- */
+const locSort = (a, b) => shNum(a.SortOrder) - shNum(b.SortOrder) || String(a.Title).localeCompare(String(b.Title));
+const locsActive = () => SHOP.locs.filter(l => l.Active !== "No").sort(locSort);
+const shopLocs = () => locsActive().filter(l => l.LocType !== "Warehouse");
+const defLoc = () => (shopLocs()[0] || locsActive()[0] || {}).ClientRef || "";
+const locOf = ref => SHOP.locs.find(l => l.ClientRef === (ref || defLoc()));
+const locName = ref => locOf(ref)?.Title || "";
+const tillLoc = () => { const t = tillSettings(); return t.loc && SHOP.locs.some(l => l.ClientRef === t.loc && l.Active !== "No") ? t.loc : defLoc(); };
+const locOptions = (cur, { all = "", shopsOnly = false } = {}) => (all ? `<option value="">${esc(all)}</option>` : "")
+  + (shopsOnly ? shopLocs() : locsActive()).map(l => `<option value="${esc(l.ClientRef)}" ${l.ClientRef === cur ? "selected" : ""}>${esc(l.Title)}${l.LocType === "Warehouse" ? " (warehouse)" : ""}</option>`).join("");
+const atLoc = (row, loc) => !loc || (row.LocRef || defLoc()) === loc;
 const tagFor = it => { const c = controlOf(it); return c === "Firearm" ? `<span class="tag bad">Firearm</span>` : c === "Licence" ? `<span class="tag warn">Licence needed</span>` : ""; };
-const stockTag = it => { if (isService(it)) return `<span class="tag">service</span>`; const q = onHand(it);
+const stockTag = (it, loc) => { if (isService(it)) return `<span class="tag">service</span>`; const q = onHand(it, loc);
   return q <= 0 ? `<span class="tag bad">${q}</span>` : shNum(it.MinQty) > 0 && q <= shNum(it.MinQty) ? `<span class="tag warn">${q}</span>` : `<span class="tag ok">${q}</span>`; };
 const staffName = email => D.staff.find(s => String(s.Email || "").toLowerCase() === String(email || "").toLowerCase())?.Title || email || "";
 const canDiscount = () => (SHOP_CFG.DISCOUNT_ROLES || []).includes(S.role);
@@ -236,12 +269,15 @@ if (typeof localStorage !== "undefined" && typeof storeKey === "function") {
    SHOP PAGE + TABS
    ===================================================================== */
 const SHOP_TABS = [["", "Till", () => canEdit()], ["docs", "Quotes & invoices", () => canEdit()], ["items", "Items", () => true], ["stock", "Stock", () => isAdmin()],
-  ["sales", "Sales", () => true], ["reports", "Reports", () => true], ["xero", "Xero export", () => isAdmin()], ["import", "Import items", () => isAdmin()],
-  ["doc", "", () => canEdit(), "hidden"]];
+  ["transfers", "Transfers", () => canEdit()], ["sales", "Sales", () => true], ["reports", "Reports", () => true], ["xero", "Xero export", () => isAdmin()],
+  ["locations", "Locations", () => isAdmin()], ["import", "Import items", () => isAdmin()],
+  ["doc", "", () => canEdit(), "hidden"], ["transfer", "", () => canEdit(), "hidden"]];
 function shopTab() { const t = S.param || ""; return SHOP_TABS.some(x => x[0] === t && x[2]()) ? t : canEdit() ? "" : "items"; }
 function shopBanners() {
   let h = "";
   if (SHOP.missing.length) h += `<div class="banner err">The shop isn't set up on the SharePoint site yet (<b>${SHOP.missing.map(esc).join(", ")}</b> missing). Run the set-up script (setup/Setup-ZD-Licensing.ps1) again - it adds the shop lists and keeps everything else.</div>`;
+  if (!SHOP.missing.length && !SHOP.locs.some(l => l.Active !== "No" && l.LocType !== "Warehouse"))
+    h += `<div class="banner err">No shop locations yet. ${isAdmin() ? `Add the shops and warehouses under <a href="#/shop/locations"><b>Locations</b></a> first (the shop that holds today's stock first - the MYOB import goes there).` : "Ask an Admin to set up the shop's locations."}</div>`;
   if (SHOP.err) h += `<div class="banner err">Couldn't load the shop from SharePoint: ${esc(SHOP.err.message)}</div>`;
   if (SHOP.offline && !D.offlineCopy) h += `<div class="banner">Shop: showing the copy saved on this device${SHOP.at ? " at " + esc(localStamp(SHOP.at)) : ""}. Sales are kept on this device and sent when the connection is back.</div>`;
   return h;
@@ -254,24 +290,27 @@ async function pageShop() {
   }
   const tab = shopTab(), t = tillSettings();
   $("#main").innerHTML = banners() + shopBanners() + `<div class="bar noprint"><h2>Shop</h2>
-      ${SHOP_TABS.filter(x => x[2]() && !x[3]).map(([k, n]) => `<a class="btn sm ${k === tab || (k === "docs" && tab === "doc") ? "primary" : ""}" href="#/shop${k ? "/" + k : ""}">${n}</a>`).join(" ")}
-      <span class="grow"></span>${tab === "" ? `<span class="small muted">Till <b>${esc(t.code || "?")}</b></span><button class="btn sm" id="tillSet" type="button">Till settings</button>` : ""}
+      ${SHOP_TABS.filter(x => x[2]() && !x[3]).map(([k, n]) => `<a class="btn sm ${k === tab || (k === "docs" && tab === "doc") || (k === "transfers" && tab === "transfer") ? "primary" : ""}" href="#/shop${k ? "/" + k : ""}">${n}</a>`).join(" ")}
+      <span class="grow"></span>${tab === "" ? `<span class="small muted">Till <b>${esc(t.code || "?")}</b> · ${esc(locName(tillLoc()) || "no shop")}</span><button class="btn sm" id="tillSet" type="button">Till settings</button>` : ""}
       <button class="btn sm" id="shopRefresh" type="button" title="Load the latest items and sales from SharePoint">Refresh</button></div>
     <div id="shopBody"></div>`;
   $("#shopRefresh").onclick = async () => { SHOP.loaded = false; await pageShop(); toast(SHOP.offline ? "Offline - showing the copy on this device" : "Shop refreshed"); };
   if ($("#tillSet")) $("#tillSet").onclick = () => tillSetup(false);
   SHOP.enterDoc = true;                                   // the document editor starts from the saved copy
-  ({ "": pageTill, docs: pageDocs, doc: pageDoc, items: pageItems, stock: pageStock, sales: pageSales, reports: pageShopReports, xero: pageXero, import: pageImport })[tab]();
+  ({ "": pageTill, docs: pageDocs, doc: pageDoc, items: pageItems, stock: pageStock, transfers: pageTransfers, transfer: pageTransfer, sales: pageSales,
+     reports: pageShopReports, xero: pageXero, locations: pageLocations, import: pageImport })[tab]();
 }
 function tillSetup(first) {
   const t = tillSettings();
   openDialog({ title: first ? "Set up this computer as a till" : "Till settings (this computer)", save: "Save",
     body: `${first ? `<p class="small">Each computer that sells needs its own till code. It goes at the start of every receipt number (T1-261206-001), so two tills never give the same number.</p>` : ""}
       <label>Till code (letters and numbers, e.g. T1)<input name="code" value="${esc(t.code || "T1")}" maxlength="6" required pattern="[A-Za-z0-9]{1,6}"></label>
+      <label>Shop this till is in<select name="loc" required>${shopLocs().length ? locOptions(tillLoc(), { shopsOnly: true }) : `<option value="">(add the shops under Locations first)</option>`}</select></label>
       <label>Usual receipt<select name="receipt">${[["80", "80mm till slip"], ["A4", "A4 tax invoice"], ["none", "No receipt"]].map(([v, n]) => `<option value="${v}" ${t.receipt === v ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <label class="chk"><input type="checkbox" name="openOnTill" ${t.openOnTill ? "checked" : ""}> Open the app on the till on this computer</label>
       <p class="small muted">80mm receipts: in the print window choose the receipt printer, <b>Margins: None</b>, and turn off headers and footers. The browser remembers it.</p>`,
-    onSubmit: f => { saveTill({ ...t, code: f.code.toUpperCase().replace(/[^A-Z0-9]/g, ""), receipt: f.receipt, openOnTill: !!f.openOnTill }); pageShop(); } });
+    onSubmit: f => { if (!f.loc) { toast("Choose the shop"); return false; }
+      saveTill({ ...t, code: f.code.toUpperCase().replace(/[^A-Z0-9]/g, ""), loc: f.loc, receipt: f.receipt, openOnTill: !!f.openOnTill }); pageShop(); } });
 }
 
 /* ---------------- item search box (till, receiving) ---------------- */
@@ -282,12 +321,12 @@ function findItems(q) {
   return SHOP.items.filter(it => it.Inactive !== "Yes" && hit(it))
     .sort((a, b) => (bcKey(b.Barcode) === k) - (bcKey(a.Barcode) === k) || String(a.Title).localeCompare(String(b.Title))).slice(0, 12);
 }
-function wireItemSearch(inp, box, onPick) {
+function wireItemSearch(inp, box, onPick, loc) {
   let res = [], sel = 0;
   const draw = () => {
     box.hidden = !res.length;
     box.innerHTML = res.map((it, i) => `<div class="si ${i === sel ? "on" : ""}" data-i="${i}"><span class="grow"><b>${esc(it.Title)}</b> ${tagFor(it)}<br><span class="small muted mono">${esc(it.Barcode)}</span> <span class="small muted">${esc(it.Department || "")}</span></span>
-      <span class="small">${isService(it) ? "" : `${onHand(it)} in stock`}</span><b class="nowrap">${K(toT(it.Sell))}</b></div>`).join("");
+      <span class="small">${isService(it) ? "" : loc ? `${onHand(it, loc)} here · ${onHand(it)} in all` : `${onHand(it)} in stock`}</span><b class="nowrap">${K(toT(it.Sell))}</b></div>`).join("");
     box.querySelectorAll(".si").forEach(d => d.onmousedown = e => { e.preventDefault(); pick(res[+d.dataset.i]); });
   };
   const pick = it => { if (!it) return; inp.value = ""; res = []; draw(); onPick(it); };
@@ -313,7 +352,7 @@ const holderLics = h => h ? D.licences.filter(l => l.HolderRef === h.ClientRef |
 function tillCheck() {
   const c = cart(), h = holder(c.holderRef), ls = holderLics(h);
   const r = licenceCheck(c.lines, { hasHolder: !!h, name: h ? fullName(h) : "", current: ls.filter(l => ["Active", "Expiring"].includes(statusOf(l))).length,
-    suspended: ls.filter(l => statusOf(l) === "Suspended").length, onHand: l => l.service || !SHOP.byRef.has(l.item) ? null : onHand(SHOP.byRef.get(l.item)), cfg: SHOP_CFG });
+    suspended: ls.filter(l => statusOf(l) === "Suspended").length, onHand: l => l.service || !SHOP.byRef.has(l.item) ? null : onHand(SHOP.byRef.get(l.item), tillLoc()), cfg: SHOP_CFG });
   // a serial number that's already licensed to someone else
   for (const l of c.lines.filter(l => l.control === "Firearm" && l.serial)) {
     const x = typeof serialClash === "function" ? serialClash(l.serial, "").live : null;
@@ -328,13 +367,13 @@ function addToCart(it) {
   else c.lines.push({ key: newRef().slice(0, 10), item: it.ClientRef, barcode: it.Barcode, desc: it.Title, dept: it.Department || "", priceT: toT(it.Sell), qty: 1, discT: 0,
     taxed: it.TaxCode !== "N-T", control, service, cost: shNum(it.Cost), serial: "", ptbNo: "", ptbDate: "" });
   saveCart();
-  if (!service && onHand(it) <= 0) toast(`${it.Title}: none in stock on the records`);
+  if (!service && onHand(it, tillLoc()) <= 0) toast(`${it.Title}: none in stock at ${locName(tillLoc())} on the records${onHand(it) > 0 ? ` (${onHand(it)} at other locations)` : ""}`);
   pageTill();
   if (control === "Firearm") setTimeout(() => { const ins = $$("input[data-f=serial]"); ins[ins.length - 1]?.focus(); }, 0);
 }
 function pageTill() {
   const t = tillSettings();
-  if (!t.code) { $("#shopBody").innerHTML = `<div class="card empty">This computer isn't set up as a till yet. <button class="btn primary" id="tillGo" type="button">Set up the till</button></div>`; $("#tillGo").onclick = () => tillSetup(true); return; }
+  if (!t.code || !shopLocs().some(l => l.ClientRef === t.loc)) { $("#shopBody").innerHTML = `<div class="card empty">${t.code ? "Choose which shop this till is in." : "This computer isn't set up as a till yet."} <button class="btn primary" id="tillGo" type="button">Set up the till</button></div>`; $("#tillGo").onclick = () => tillSetup(true); return; }
   if (!canEdit()) { location.hash = "#/shop/items"; return; }
   const c = cart(), dis = canDiscount();
   $("#shopBody").innerHTML = `<div class="till">
@@ -356,7 +395,7 @@ function pageTill() {
         </tbody></table>` : `<div class="empty">Scan an item to start a sale.</div>`}</div>
     </div>
     <div id="tillSide"></div></div>`;
-  wireItemSearch($("#scan"), $("#sugg"), addToCart);
+  wireItemSearch($("#scan"), $("#sugg"), addToCart, tillLoc());
   const lineOf = el => c.lines.find(l => l.key === el.closest("tr").dataset.k);
   $$("table.cart [data-f]").forEach(inp => {
     const f = inp.dataset.f;
@@ -471,7 +510,7 @@ const saleLine = (l, rate) => ({ item: l.item, barcode: l.barcode, desc: l.desc,
 async function completeSale(pays, st, rcpt) {
   const c = cart(), rate = SHOP_CFG.GST_RATE, tot = cartTotals(c.lines, rate), t = tillSettings(), ref = newRef(), no = nextReceiptNo(t.code), h = holder(c.holderRef);
   const lines = c.lines.map(l => saleLine(l, rate));
-  const fields = { Title: no, SaleDate: today(), SaleTime: hhmm(new Date()), SoldBy: me(), Till: t.code,
+  const fields = { Title: no, SaleDate: today(), SaleTime: hhmm(new Date()), SoldBy: me(), Till: t.code, LocRef: tillLoc(),
     CustomerName: h ? fullName(h) : c.custName.trim(), CustomerPhone: h ? String(h.Phone || "") : c.custPhone.trim(), HolderRef: h?.ClientRef || "", LicenceNo: h?.LicenceNo ? String(h.LicenceNo) : "",
     ItemCount: tot.count, Total: tot.totalT / 100, GST: tot.gstT / 100, Discount: tot.discT / 100, Change: st.changeT / 100,
     PayMethod: payLabel(pays), Payments: JSON.stringify(pays.map(p => ({ method: p.method, amount: p.amountT / 100, ref: p.ref || "" }))),
@@ -517,9 +556,15 @@ const A4_CSS = `@page{size:A4;margin:14mm}body{margin:0;font:12px/1.45 "Segoe UI
   .to{margin:18px 0;padding:10px 12px;border:1px solid #999;border-radius:6px;width:55%}
   .ln th{background:#222;color:#fff;text-align:left;padding:6px;font-size:11px}.ln th.r{text-align:right}.ln td{border-bottom:1px solid #bbb;padding:6px;vertical-align:top}
   .sum{width:45%;margin:12px 0 0 auto}.sum td{padding:4px 6px}.sum .g td{font-size:16px;font-weight:800;border-top:2px solid #000}.ft{margin-top:26px;font-size:11px;color:#333}`;
+/* letterhead lines: the shop's own address and phone when its location has them */
+function shopHead(locRef) {
+  const C = SHOP_CFG, lo = locOf(locRef);
+  const addr = lo && lo.Address ? String(lo.Address).split(/\r?\n/) : String(C.ADDRESS || "").split(" · ");
+  return [C.LEGAL, ...addr, (lo?.Phone || C.PHONE) && "Phone " + (lo?.Phone || C.PHONE), C.EMAIL, [C.TIN && "TIN " + C.TIN, C.GST_NO && "GST " + C.GST_NO].filter(Boolean).join(" · ")].filter(Boolean);
+}
 function receiptHtml(s, kind) {
   const C = SHOP_CFG, ls = saleLines(s), pays = salePays(s), refund = s.SaleStatus === "Refund", orig = refund ? SHOP.sales.find(x => x.ClientRef === s.RefundOf) : null;
-  const head = [C.LEGAL, ...String(C.ADDRESS || "").split(" · "), C.PHONE && "Phone " + C.PHONE, C.EMAIL, [C.TIN && "TIN " + C.TIN, C.GST_NO && "GST " + C.GST_NO].filter(Boolean).join(" · ")].filter(Boolean);
+  const head = shopHead(s.LocRef);
   const title = refund ? "REFUND" : "TAX INVOICE";
   const gunLine = l => l.serial ? `Serial no ${esc(l.serial)}${l.ptbNo ? " · Permit to Buy " + esc(l.ptbNo) : ""}` : "";
   if (kind === "80") return `<div class="rc"><div class="c b big">${esc(C.NAME)}</div>${head.map(x => `<div class="c sm">${esc(x)}</div>`).join("")}
@@ -569,7 +614,7 @@ const printReceipt = (s, kind) => s && printDoc(receiptDoc(s, kind));
    ===================================================================== */
 const ITEM_FILTERS = [["all", "All"], ["instock", "In stock"], ["low", "Low stock"], ["out", "None in stock"], ["controlled", "Licence / firearm"], ["inactive", "Inactive"]];
 function itemPass(it, f) {
-  const q = onHand(it), svc = isService(it);
+  const q = onHand(it, SHOP.iloc), svc = isService(it);
   if (f !== "inactive" && it.Inactive === "Yes") return false;
   return f === "all" ? true : f === "instock" ? !svc && q > 0 : f === "low" ? !svc && shNum(it.MinQty) > 0 && q <= shNum(it.MinQty) : f === "out" ? !svc && q <= 0
     : f === "controlled" ? controlOf(it) !== "None" : f === "inactive" ? it.Inactive === "Yes" : true;
@@ -580,17 +625,26 @@ function pageItems() {
   const rows = base.filter(it => itemPass(it, SHOP.ifilter)).sort((a, b) => String(a.Department).localeCompare(String(b.Department)) || String(a.Title).localeCompare(String(b.Title)));
   $("#shopBody").innerHTML = `<div class="bar"><input type="search" id="iq" placeholder="Search description, brand or barcode…" value="${esc(SHOP.iq)}" style="max-width:320px">
       <select id="idept" style="max-width:200px"><option value="">All departments</option>${depts().map(d => `<option ${d === SHOP.idept ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
+      <select id="iloc" style="max-width:200px">${locOptions(SHOP.iloc, { all: "Stock at all locations" })}</select>
       <span class="grow"></span>${admin ? `<button class="btn primary" type="button" id="newItem">+ New item</button>` : ""}</div>
     <div class="chips" style="margin-bottom:12px">${ITEM_FILTERS.map(([f, t]) => `<button class="chip ${SHOP.ifilter === f ? "on" : ""}" data-if="${f}">${t} <span class="muted">${base.filter(it => itemPass(it, f)).length}</span></button>`).join("")}</div>
-    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>Barcode</th><th>Description</th><th>Department</th><th>Brand</th><th class="r">Price</th>${admin ? `<th class="r">Cost (ex GST)</th>` : ""}<th class="r">On hand</th><th></th></tr></thead><tbody>
+    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>Barcode</th><th>Description</th><th>Department</th><th>Brand</th><th class="r">Price</th>${admin ? `<th class="r">Cost (ex GST)</th>` : ""}<th class="r">${SHOP.iloc ? "On hand here" : "On hand"}</th><th></th></tr></thead><tbody>
       ${rows.slice(0, 600).map(it => `<tr class="${admin ? "go" : ""}" data-it="${esc(it.ClientRef)}"><td class="mono">${esc(it.Barcode)}</td><td><b>${esc(it.Title)}</b>${it._pending ? ` <span class="tag info">waiting to send</span>` : ""}${it.Inactive === "Yes" ? ` <span class="tag">inactive</span>` : ""}</td>
         <td>${esc(it.Department)}</td><td>${esc(it.Brand)}</td><td class="r">${K(toT(it.Sell))}${it.TaxCode === "N-T" ? ` <span class="tag">no GST</span>` : ""}</td>${admin ? `<td class="r">${K(toT(it.Cost))}</td>` : ""}
-        <td class="r">${stockTag(it)}</td><td>${tagFor(it)}</td></tr>`).join("")}</tbody></table>${rows.length > 600 ? `<p class="small muted" style="padding:8px">Showing the first 600 - search to narrow down.</p>` : ""}`
+        <td class="r" title="${esc(stockBreakdown(it))}">${stockTag(it, SHOP.iloc)}</td><td>${tagFor(it)}</td></tr>`).join("")}</tbody></table>${rows.length > 600 ? `<p class="small muted" style="padding:8px">Showing the first 600 - search to narrow down.</p>` : ""}`
       : `<div class="empty">${SHOP.items.length ? "Nothing matches." : `No items yet.${admin ? ` <a href="#/shop/import">Import the item list from MYOB</a>.` : ""}`}</div>`}</div>`;
   $("#iq").oninput = e => { SHOP.iq = e.target.value; const pos = e.target.selectionStart; pageItems(); const n = $("#iq"); n.focus(); n.setSelectionRange(pos, pos); };
   $("#idept").onchange = e => { SHOP.idept = e.target.value; pageItems(); };
+  $("#iloc").onchange = e => { SHOP.iloc = e.target.value; pageItems(); };
   $$("[data-if]").forEach(b => b.onclick = () => { SHOP.ifilter = b.dataset.if; pageItems(); });
   if (admin) { $("#newItem").onclick = () => itemDialog(null); $$("tr[data-it]").forEach(tr => tr.onclick = () => itemDialog(SHOP.byRef.get(tr.dataset.it))); }
+}
+/* "Gordons 4 · Warehouse 10 · 2 in transit" */
+function stockBreakdown(it) {
+  if (isService(it)) return "";
+  const parts = locsActive().map(l => [l.Title, onHand(it, l.ClientRef)]).filter(([, q]) => q).map(([n, q]) => `${n} ${q}`);
+  const tr = SHOP.transit?.get(it.ClientRef);
+  return [...parts, tr ? `${tr} in transit` : ""].filter(Boolean).join(" · ") || "none";
 }
 function itemDialog(it) {
   const isNew = !it; it = it || { TaxCode: "GST" };
@@ -612,17 +666,19 @@ function itemDialog(it) {
       <div class="grid3"><label>Licence check${sel("Control", [["", `Automatic (${ctlAuto === "Firearm" ? "firearm" : ctlAuto === "Licence" ? "licence needed" : "none"} for this department)`], ["Firearm", "Firearm - serial + PTB"], ["Licence", "Licence needed"], ["None", "None"]], it.Control || "")}</label>
         <label>Stock${sel("Service", [["", "Kept in stock"], ["Yes", "Service - no stock"]], it.Service || "")}</label>
         <label>Reorder at (low stock)<input name="MinQty" type="number" step="1" value="${shNum(it.MinQty) || ""}"></label></div>
-      <div class="grid3">${isNew ? `<label>Opening stock<input name="OpeningQty" type="number" step="1" value="0"></label>` : `<label>On hand<input value="${onHand(it)}" disabled></label>`}
+      ${isNew ? `<div class="grid2"><label>Opening stock<input name="OpeningQty" type="number" step="1" value="0"></label><label>at<select name="OpeningLoc">${locOptions(SHOP.iloc || tillLoc())}</select></label></div>`
+        : `<p class="small">On hand: <b>${onHand(it)}</b> - ${esc(stockBreakdown(it))}</p>`}
+      <div class="grid3">
         <label>Serial numbers${sel("TrackSerial", [["", "Not tracked"], ["Yes", "Tracked"]], it.TrackSerial || "")}</label>
         <label>Status${sel("Inactive", [["", "Active"], ["Yes", "Inactive - not sold"]], it.Inactive || "")}</label></div>
-      ${moves.length ? `<div class="subhead">Recent stock movements</div><table class="rows small"><tbody>${moves.map(m => `<tr><td>${esc(fmtDate(String(m.MoveDate).slice(0, 10)))}</td><td>${esc(m.Title)}</td><td class="r">${shNum(m.Qty) > 0 ? "+" : ""}${shNum(m.Qty)}</td><td>${esc(m.Reference || m.Reason || "")}</td></tr>`).join("")}</tbody></table>` : ""}`,
+      ${moves.length ? `<div class="subhead">Recent stock movements</div><table class="rows small"><tbody>${moves.map(m => `<tr><td>${esc(fmtDate(String(m.MoveDate).slice(0, 10)))}</td><td>${esc(m.Title)}</td><td>${esc(locName(m.LocRef))}</td><td class="r">${shNum(m.Qty) > 0 ? "+" : ""}${shNum(m.Qty)}</td><td>${esc(m.Reference || m.Reason || "")}</td></tr>`).join("")}</tbody></table>` : ""}`,
     onSubmit: async f => {
       const k = bcKey(f.Barcode), clash = SHOP.items.find(x => x !== it && bcKey(x.Barcode) === k);
       if (clash) { toast(`That barcode is already used by ${clash.Title}`); return false; }
       const ref = it.ClientRef || newRef();
       const fields = { Title: f.Title, Barcode: f.Barcode.trim(), ExtendedDesc: f.ExtendedDesc, Department: f.Department, Brand: f.Brand, TypeCode: f.TypeCode, Category1: f.Category1,
         Sell: toT(f.Sell) / 100, Cost: toT(f.Cost) / 100, TaxCode: f.TaxCode, Control: f.Control, Service: f.Service, MinQty: shNum(f.MinQty), TrackSerial: f.TrackSerial, Inactive: f.Inactive, ClientRef: ref };
-      if (isNew) Object.assign(fields, { OpeningQty: Math.round(shNum(f.OpeningQty)), OpeningDate: today() });
+      if (isNew) Object.assign(fields, { OpeningQty: Math.round(shNum(f.OpeningQty)), OpeningLoc: f.OpeningLoc || defLoc(), OpeningDate: today() });
       shopMerge(LISTS.items, ref, fields); shopIndex();
       await enqueue({ kind: "upsert", list: LISTS.items, ref, label: (isNew ? "New item · " : "Item · ") + f.Title, fields });
       pageShop();
@@ -631,30 +687,31 @@ function itemDialog(it) {
 }
 const ADJ_REASONS = ["Correction", "Damaged", "Lost or stolen", "Found", "Returned to supplier", "Used in the shop", "Other"];
 function adjustDialog(it) {
-  const q = onHand(it);
+  let loc = SHOP.iloc || tillLoc(), q = onHand(it, loc);
   openDialog({ title: `Adjust stock · ${it.Title}`, save: "Save adjustment",
-    body: `<p>On hand now: <b>${q}</b></p>
+    body: `<label>Location<select id="adjLoc">${locOptions(loc)}</select></label><p>On hand there now: <b id="adjNow">${q}</b></p>
       <div class="grid2"><label>Change by (+ adds, - removes)<input name="Qty" type="number" step="1" id="adjQ" autocomplete="off"></label><label>Or set on hand to<input type="number" step="1" id="adjSet" autocomplete="off"></label></div>
       <div class="grid2"><label>Reason<select name="Reason">${ADJ_REASONS.map(r => `<option>${r}</option>`).join("")}</select></label><label>Note<input name="Note" autocomplete="off"></label></div>`,
     onSubmit: async f => {
       const set = $("#adjSet").value.trim(), d = set !== "" ? Math.round(shNum(set)) - q : Math.round(shNum(f.Qty));
       if (!d) { toast("No change entered"); return false; }
-      await postMoves([{ it, qty: d, type: "Adjust", reason: [f.Reason, f.Note].filter(Boolean).join(" - ") }]);
-      toast(`${it.Title}: ${d > 0 ? "+" : ""}${d} · now ${onHand(it)}`); pageShop();
+      await postMoves([{ it, qty: d, loc, type: "Adjust", reason: [f.Reason, f.Note].filter(Boolean).join(" - ") }]);
+      toast(`${it.Title}: ${d > 0 ? "+" : ""}${d} at ${locName(loc)} · now ${onHand(it, loc)}`); pageShop();
     } });
   $("#adjSet").oninput = () => { $("#adjQ").value = ""; };
+  $("#adjLoc").onchange = e => { loc = e.target.value; q = onHand(it, loc); $("#adjNow").textContent = q; };
 }
-/* Stock movements: Receive, Adjust, Count. One SharePoint row each. */
+/* Stock movements: Receive, Adjust, Count, Transfer out / in. One SharePoint row each, at a location. */
 async function postMoves(list, reference = "") {
   for (const m of list) {
     const ref = newRef(), fields = { Title: m.type, ItemRef: m.it.ClientRef, Barcode: m.it.Barcode || "", ItemName: m.it.Title || "", Qty: m.qty, UnitCost: m.cost != null ? m.cost : shNum(m.it.Cost),
-      MoveDate: `${today()} ${hhmm(new Date())}`, MovedBy: me(), Reference: reference || m.reference || "", Reason: m.reason || "", ClientRef: ref };
+      MoveDate: `${today()} ${hhmm(new Date())}`, MovedBy: me(), Reference: reference || m.reference || "", Reason: m.reason || "", LocRef: m.loc || defLoc(), SerialNo: m.serial || "", ClientRef: ref };
     shopMerge(LISTS.moves, ref, fields);
     await enqueue({ kind: "upsert", list: LISTS.moves, ref, label: `${m.type} · ${m.it.Title} ${m.qty > 0 ? "+" : ""}${m.qty}`, fields });
   }
   shopIndex();
   if (list.some(m => controlOf(m.it) !== "None")) logActivity("Shop stock " + list[0].type.toLowerCase(), null, null,
-    list.filter(m => controlOf(m.it) !== "None").map(m => `${m.it.Title} ${m.qty > 0 ? "+" : ""}${m.qty}${m.reason ? " (" + m.reason + ")" : ""}`).join("; ") + (reference ? " · " + reference : ""));
+    list.filter(m => controlOf(m.it) !== "None").map(m => `${m.it.Title}${m.serial ? " SN " + m.serial : ""} ${m.qty > 0 ? "+" : ""}${m.qty} at ${locName(m.loc)}${m.reason ? " (" + m.reason + ")" : ""}`).join("; ") + (reference ? " · " + reference : ""));
 }
 
 /* =====================================================================
@@ -662,16 +719,19 @@ async function postMoves(list, reference = "") {
    ===================================================================== */
 const TAKE_KEY = () => storeKey("zd-stocktake");
 function pageStock() {
-  SHOP.recv ||= { lines: [], ref: "", updCost: true };
+  SHOP.recv ||= { lines: [], ref: "", updCost: true, loc: SHOP.iloc || tillLoc() };
   if (!SHOP.take) { try { SHOP.take = JSON.parse(localStorage.getItem(TAKE_KEY()) || "null"); } catch {} SHOP.take ||= { dept: "", counts: {} }; }
   const R = SHOP.recv, T = SHOP.take, saveTake = () => localStorage.setItem(TAKE_KEY(), JSON.stringify(T));
+  if (!locOf(R.loc)) R.loc = tillLoc();
+  if (!T.loc || !locOf(T.loc)) T.loc = SHOP.iloc || tillLoc();
   const takeItems = SHOP.items.filter(it => it.Inactive !== "Yes" && !isService(it) && (!T.dept || it.Department === T.dept)).sort((a, b) => String(a.Department).localeCompare(String(b.Department)) || String(a.Title).localeCompare(String(b.Title)));
   const counted = takeItems.filter(it => T.counts[it.ClientRef] !== undefined && T.counts[it.ClientRef] !== "");
   const recent = [...SHOP.moves].sort((a, b) => String(b.MoveDate).localeCompare(String(a.MoveDate))).slice(0, 40);
   $("#shopBody").innerHTML = `<div class="card scancard"><h3>Receive a delivery</h3>
+      <label style="max-width:320px">Received at<select id="rloc">${locOptions(R.loc)}</select></label>
       <div class="scanwrap"><input id="rscan" class="scan" type="search" autocomplete="off" placeholder="Scan or search the items received…"><div id="rsugg" class="sugg" hidden></div></div>
-      ${R.lines.length ? `<table class="rows" style="margin-top:10px"><thead><tr><th>Item</th><th class="r">On hand</th><th class="r">Received</th><th class="r">Cost each excl GST (K)</th><th></th></tr></thead><tbody>
-        ${R.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}; return `<tr><td><b>${esc(it.Title)}</b> <span class="small muted mono">${esc(it.Barcode)}</span></td><td class="r">${onHand(it)}</td>
+      ${R.lines.length ? `<table class="rows" style="margin-top:10px"><thead><tr><th>Item</th><th class="r">On hand there</th><th class="r">Received</th><th class="r">Cost each excl GST (K)</th><th></th></tr></thead><tbody>
+        ${R.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}; return `<tr><td><b>${esc(it.Title)}</b> <span class="small muted mono">${esc(it.Barcode)}</span></td><td class="r">${onHand(it, R.loc)}</td>
           <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-rq="${i}"></td><td class="r"><input class="money" value="${kina(toT(l.cost))}" data-rc="${i}" inputmode="decimal"></td>
           <td><button class="btn sm danger" type="button" data-rdel="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>
         <div class="grid2" style="margin-top:12px"><label>Supplier and invoice / docket no<input id="rref" value="${esc(R.ref)}" autocomplete="off"></label>
@@ -679,24 +739,30 @@ function pageStock() {
         <button class="btn primary" type="button" id="rpost">Add ${R.lines.reduce((a, l) => a + l.qty, 0)} to stock</button> <button class="btn" type="button" id="rclear">Clear</button>`
       : `<p class="small muted" style="margin:8px 0 0">Scan each item in the delivery; scanning again adds one more.</p>`}</div>
     <div class="card"><h3>Stock take</h3>
-      <div class="bar"><label style="margin:0;min-width:240px">Department<select id="tdept"><option value="">All departments</option>${depts().map(d => `<option ${d === T.dept ? "selected" : ""}>${esc(d)}</option>`).join("")}</select></label>
+      <div class="bar"><label style="margin:0;min-width:220px">Location<select id="tloc">${locOptions(T.loc)}</select></label>
+        <label style="margin:0;min-width:220px">Department<select id="tdept"><option value="">All departments</option>${depts().map(d => `<option ${d === T.dept ? "selected" : ""}>${esc(d)}</option>`).join("")}</select></label>
         <span class="grow"></span><button class="btn" type="button" id="tprint">Print count sheet</button>
         <button class="btn primary" type="button" id="tpost" ${counted.length ? "" : "disabled"}>Post ${counted.length} count${counted.length === 1 ? "" : "s"}</button>
         <button class="btn" type="button" id="tclear" ${counted.length ? "" : "disabled"}>Clear counts</button></div>
       <p class="small muted">Print the sheet, count the shelves, then type the counts in here. Only items with a count are changed; the difference is posted as a stock-take correction. Counts typed here are kept on this computer until they're posted.</p>
       <table class="rows"><thead><tr><th>Barcode</th><th>Description</th><th>Department</th><th class="r">On record</th><th class="r">Counted</th><th class="r">Difference</th></tr></thead><tbody>
-        ${takeItems.map(it => { const v = T.counts[it.ClientRef] ?? "", d = v === "" ? "" : Math.round(shNum(v)) - onHand(it); return `<tr><td class="mono">${esc(it.Barcode)}</td><td>${esc(it.Title)}</td><td>${esc(it.Department)}</td>
-          <td class="r">${onHand(it)}</td><td class="r"><input class="qty" type="number" step="1" data-tc="${esc(it.ClientRef)}" value="${esc(v)}"></td>
+        ${takeItems.map(it => { const v = T.counts[it.ClientRef] ?? "", d = v === "" ? "" : Math.round(shNum(v)) - onHand(it, T.loc); return `<tr><td class="mono">${esc(it.Barcode)}</td><td>${esc(it.Title)}</td><td>${esc(it.Department)}</td>
+          <td class="r">${onHand(it, T.loc)}</td><td class="r"><input class="qty" type="number" step="1" data-tc="${esc(it.ClientRef)}" value="${esc(v)}"></td>
           <td class="r" data-td="${esc(it.ClientRef)}">${d === "" ? "" : d === 0 ? `<span class="tag ok">0</span>` : `<span class="tag ${d < 0 ? "bad" : "warn"}">${d > 0 ? "+" : ""}${d}</span>`}</td></tr>`; }).join("")}</tbody></table></div>
-    <div class="card"><h3>Recent stock movements</h3>${recent.length ? `<table class="rows"><thead><tr><th>When</th><th>Type</th><th>Item</th><th class="r">Qty</th><th>By</th><th>Reference / reason</th></tr></thead><tbody>
-      ${recent.map(m => `<tr><td class="nowrap">${esc(whenText(m.MoveDate))}</td><td>${esc(m.Title)}${m._pending ? ` <span class="tag info">waiting</span>` : ""}</td><td>${esc(m.ItemName || SHOP.byRef.get(m.ItemRef)?.Title || "")}</td>
+    <div class="card"><h3>Recent stock movements</h3>${recent.length ? `<table class="rows"><thead><tr><th>When</th><th>Type</th><th>Location</th><th>Item</th><th class="r">Qty</th><th>By</th><th>Reference / reason</th></tr></thead><tbody>
+      ${recent.map(m => `<tr><td class="nowrap">${esc(whenText(m.MoveDate))}</td><td>${esc(m.Title)}${m._pending ? ` <span class="tag info">waiting</span>` : ""}</td><td>${esc(locName(m.LocRef))}</td><td>${esc(m.ItemName || SHOP.byRef.get(m.ItemRef)?.Title || "")}</td>
         <td class="r">${shNum(m.Qty) > 0 ? "+" : ""}${shNum(m.Qty)}</td><td>${esc(staffName(m.MovedBy))}</td><td>${esc([m.Reference, m.Reason].filter(Boolean).join(" · "))}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">No stock movements yet.</div>`}</div>`;
   wireItemSearch($("#rscan"), $("#rsugg"), it => {
     if (isService(it)) return toast(`${it.Title} is a service - it has no stock`);
     const l = R.lines.find(x => x.item === it.ClientRef); if (l) l.qty++; else R.lines.push({ item: it.ClientRef, qty: 1, cost: shNum(it.Cost) });
     pageStock(); $("#rscan").focus();
-  });
+  }, R.loc);
+  $("#rloc").onchange = e => { R.loc = e.target.value; pageStock(); };
+  $("#tloc").onchange = async e => {
+    if (Object.keys(T.counts).length && !await ask("Counts typed for this location haven't been posted. Clear them and count another location?", { yes: "Clear and switch", danger: true })) { e.target.value = T.loc; return; }
+    T.loc = e.target.value; T.counts = {}; saveTake(); pageStock();
+  };
   $$("[data-rq]").forEach(i => i.onchange = () => { R.lines[+i.dataset.rq].qty = Math.max(1, Math.round(shNum(i.value))); pageStock(); });
   $$("[data-rc]").forEach(i => i.onchange = () => { R.lines[+i.dataset.rc].cost = toT(i.value) / 100; });
   $$("[data-rdel]").forEach(b => b.onclick = () => { R.lines.splice(+b.dataset.rdel, 1); pageStock(); });
@@ -704,38 +770,38 @@ function pageStock() {
   if ($("#rclear")) $("#rclear").onclick = () => { SHOP.recv = null; pageStock(); };
   if ($("#rpost")) $("#rpost").onclick = async () => {
     if (!R.ref.trim() && !await ask("No supplier or invoice number entered. Add the stock anyway?", { yes: "Add anyway" })) return;
-    await postMoves(R.lines.map(l => ({ it: SHOP.byRef.get(l.item), qty: l.qty, type: "Receive", cost: l.cost })), R.ref.trim());
+    await postMoves(R.lines.map(l => ({ it: SHOP.byRef.get(l.item), qty: l.qty, loc: R.loc, type: "Receive", cost: l.cost })), R.ref.trim());
     if (R.updCost) for (const l of R.lines) {
       const it = SHOP.byRef.get(l.item); if (!it || toT(it.Cost) === toT(l.cost)) continue;
       const fields = { Cost: l.cost }; shopMerge(LISTS.items, it.ClientRef, fields);
       await enqueue({ kind: "upsert", list: LISTS.items, ref: it.ClientRef, label: `Item cost · ${it.Title}`, fields });
     }
-    toast(`${R.lines.reduce((a, l) => a + l.qty, 0)} added to stock`); SHOP.recv = null; pageStock();
+    toast(`${R.lines.reduce((a, l) => a + l.qty, 0)} added to stock at ${locName(R.loc)}`); SHOP.recv = null; pageStock();
   };
   $("#tdept").onchange = e => { T.dept = e.target.value; saveTake(); pageStock(); };
   $$("[data-tc]").forEach(i => i.oninput = () => {
     const r = i.dataset.tc; if (i.value === "") delete T.counts[r]; else T.counts[r] = i.value; saveTake();
-    const it = SHOP.byRef.get(r), d = i.value === "" ? "" : Math.round(shNum(i.value)) - onHand(it), cell = document.querySelector(`[data-td="${CSS.escape(r)}"]`);
+    const it = SHOP.byRef.get(r), d = i.value === "" ? "" : Math.round(shNum(i.value)) - onHand(it, T.loc), cell = document.querySelector(`[data-td="${CSS.escape(r)}"]`);
     if (cell) cell.innerHTML = d === "" ? "" : d === 0 ? `<span class="tag ok">0</span>` : `<span class="tag ${d < 0 ? "bad" : "warn"}">${d > 0 ? "+" : ""}${d}</span>`;
     const n = takeItems.filter(x => T.counts[x.ClientRef] !== undefined && T.counts[x.ClientRef] !== "").length;
     $("#tpost").textContent = `Post ${n} count${n === 1 ? "" : "s"}`; $("#tpost").disabled = $("#tclear").disabled = !n;
   });
-  $("#tprint").onclick = () => printDoc(countSheet(takeItems, T.dept));
+  $("#tprint").onclick = () => printDoc(countSheet(takeItems, T.dept, T.loc));
   $("#tclear").onclick = async () => { if (await ask("Clear the counts typed in on this computer?", { yes: "Clear counts", danger: true })) { T.counts = {}; saveTake(); pageStock(); } };
   $("#tpost").onclick = async () => {
     const list = takeItems.filter(it => T.counts[it.ClientRef] !== undefined && T.counts[it.ClientRef] !== "")
-      .map(it => ({ it, qty: Math.round(shNum(T.counts[it.ClientRef])) - onHand(it), type: "Count", reason: `Counted ${Math.round(shNum(T.counts[it.ClientRef]))}, record ${onHand(it)}` }));
+      .map(it => ({ it, qty: Math.round(shNum(T.counts[it.ClientRef])) - onHand(it, T.loc), loc: T.loc, type: "Count", reason: `Counted ${Math.round(shNum(T.counts[it.ClientRef]))}, record ${onHand(it, T.loc)}` }));
     const diff = list.filter(m => m.qty !== 0);
-    if (!await ask(`${list.length} item${list.length === 1 ? "" : "s"} counted, ${diff.length} with a difference. Post the differences to stock?`, { title: "Post stock take", yes: "Post" })) return;
-    await postMoves(diff, `Stock take ${fmtDate(today())}${T.dept ? " · " + T.dept : ""}`);
+    if (!await ask(`${locName(T.loc)}: ${list.length} item${list.length === 1 ? "" : "s"} counted, ${diff.length} with a difference. Post the differences to stock?`, { title: "Post stock take", yes: "Post" })) return;
+    await postMoves(diff, `Stock take ${fmtDate(today())} · ${locName(T.loc)}${T.dept ? " · " + T.dept : ""}`);
     for (const m of list) delete T.counts[m.it.ClientRef]; saveTake();
     toast(diff.length ? `${diff.length} stock correction${diff.length === 1 ? "" : "s"} posted` : "Counts match the records - nothing to post"); pageStock();
   };
 }
 /* The count sheet, laid out like the shop's own: no quantities on it (a blind count), signatures at the end */
-function countSheet(items, dept) {
+function countSheet(items, dept, loc) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>Stock sheet</title><style>${A4_CSS} .ln td.cnt{width:70px;border-left:1px solid #bbb} .sig{display:flex;gap:40px;margin-top:30px}.sig div{flex:1;border-top:1px solid #000;padding-top:4px}</style></head><body>
-    <div class="nm">${esc(String(SHOP_CFG.NAME).toUpperCase())} (SHOP)</div><div class="ti" style="font-size:15px">STOCK SHEETS${dept ? " · " + esc(dept) : ""}</div><div>${esc(fmtDate(today()))}</div>
+    <div class="nm">${esc(String(SHOP_CFG.NAME).toUpperCase())} (SHOP)</div><div class="ti" style="font-size:15px">STOCK SHEETS · ${esc(String(locName(loc)).toUpperCase())}${dept ? " · " + esc(dept) : ""}</div><div>${esc(fmtDate(today()))}</div>
     <table class="ln" style="margin-top:12px"><thead><tr><th>Barcode</th><th>Description</th><th>Brand</th><th>Department</th><th>Count</th></tr></thead><tbody>
     ${items.map(it => `<tr><td>${esc(it.Barcode)}</td><td>${esc(it.Title)}</td><td>${esc(it.Brand || "")}</td><td>${esc(it.Department)}</td><td class="cnt"></td></tr>`).join("")}</tbody></table>
     <div class="sig"><div>Counted by</div><div>Witnessed by</div><div>Confirmed by</div></div></body></html>`;
@@ -748,19 +814,22 @@ const refundsOf = s => SHOP.sales.filter(x => x.SaleStatus === "Refund" && x.Ref
 function pageSales() {
   SHOP.from ||= today(); SHOP.to ||= today();
   const q = SHOP.sq.trim().toLowerCase();
-  const rows = SHOP.sales.filter(s => s.SaleDate >= SHOP.from && s.SaleDate <= SHOP.to && (!q || [s.Title, s.CustomerName, s.LicenceNo, s.SoldBy, s.Lines].some(v => String(v || "").toLowerCase().includes(q))))
+  const many = shopLocs().length > 1;
+  const rows = SHOP.sales.filter(s => s.SaleDate >= SHOP.from && s.SaleDate <= SHOP.to && atLoc(s, SHOP.sloc) && (!q || [s.Title, s.CustomerName, s.LicenceNo, s.SoldBy, s.Lines].some(v => String(v || "").toLowerCase().includes(q))))
     .sort((a, b) => `${b.SaleDate} ${b.SaleTime}`.localeCompare(`${a.SaleDate} ${a.SaleTime}`));
   const total = rows.reduce((a, s) => a + toT(s.Total), 0);
   $("#shopBody").innerHTML = `<div class="bar"><label style="margin:0">From<input type="date" id="sf" value="${esc(SHOP.from)}"></label><label style="margin:0">To<input type="date" id="st" value="${esc(SHOP.to)}"></label>
+      ${many ? `<select id="sl" style="max-width:200px;align-self:flex-end">${locOptions(SHOP.sloc || "", { all: "All shops", shopsOnly: true })}</select>` : ""}
       <input type="search" id="sq" placeholder="Receipt no, customer, item, serial…" value="${esc(SHOP.sq)}" style="max-width:280px;align-self:flex-end"><span class="grow"></span>
       <span class="muted">${rows.length} receipt${rows.length === 1 ? "" : "s"} · <b>${K(total)}</b></span></div>
-    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>Receipt</th><th>When</th><th>Sold by</th><th>Customer</th><th class="r">Items</th><th>Paid by</th><th class="r">Total</th><th></th></tr></thead><tbody>
-      ${rows.map(s => `<tr class="go" data-s="${esc(s.ClientRef)}"><td class="mono"><b>${esc(s.Title)}</b></td><td class="nowrap">${esc(fmtDate(s.SaleDate))} ${esc(s.SaleTime || "")}</td><td>${esc(staffName(s.SoldBy))}</td>
+    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>Receipt</th><th>When</th>${many ? "<th>Shop</th>" : ""}<th>Sold by</th><th>Customer</th><th class="r">Items</th><th>Paid by</th><th class="r">Total</th><th></th></tr></thead><tbody>
+      ${rows.map(s => `<tr class="go" data-s="${esc(s.ClientRef)}"><td class="mono"><b>${esc(s.Title)}</b></td><td class="nowrap">${esc(fmtDate(s.SaleDate))} ${esc(s.SaleTime || "")}</td>${many ? `<td>${esc(locName(s.LocRef))}</td>` : ""}<td>${esc(staffName(s.SoldBy))}</td>
         <td>${esc(s.CustomerName || "")}${s.LicenceNo ? ` <span class="small muted mono">${esc(s.LicenceNo)}</span>` : ""}</td><td class="r">${shNum(s.ItemCount)}</td><td>${esc(s.PayMethod || "")}</td><td class="r"><b>${K(toT(s.Total))}</b></td>
         <td>${s.SaleStatus === "Refund" ? `<span class="tag warn">refund</span>` : refundsOf(s).length ? `<span class="tag">part refunded</span>` : ""}${s._pending ? ` <span class="tag info">waiting to send</span>` : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">No sales ${SHOP.from === SHOP.to ? "on " + esc(fmtDate(SHOP.from)) : "in these dates"}.</div>`}</div>`;
   $("#sf").onchange = e => { SHOP.from = e.target.value || today(); if (SHOP.to < SHOP.from) SHOP.to = SHOP.from; pageSales(); };
   $("#st").onchange = e => { SHOP.to = e.target.value || today(); pageSales(); };
+  if ($("#sl")) $("#sl").onchange = e => { SHOP.sloc = e.target.value; pageSales(); };
   $("#sq").oninput = e => { SHOP.sq = e.target.value; const pos = e.target.selectionStart; pageSales(); const n = $("#sq"); n.focus(); n.setSelectionRange(pos, pos); };
   $$("tr[data-s]").forEach(tr => tr.onclick = () => openSale(SHOP.sales.find(s => s.ClientRef === tr.dataset.s)));
 }
@@ -788,6 +857,7 @@ function refundDialog(s) {
         <td>${l.noStock ? `<span class="small muted">service</span>` : `<label class="chk" style="margin:0"><input type="checkbox" name="rs${l.i}" checked> Yes</label>`}</td></tr>`).join("")}</tbody></table>
       <div class="grid2" style="margin-top:12px"><label>Refund by<select name="method">${[...new Set([...pays.map(p => p.method), ...SHOP_CFG.PAY_METHODS])].map(m => `<option>${esc(m)}</option>`).join("")}</select></label>
         <label>Reason<input name="reason" required autocomplete="off"></label></div>
+      ${shopLocs().length > 1 ? `<label>Returned at (items back on the shelf there)<select name="loc">${locOptions(tillSettings().loc ? tillLoc() : s.LocRef || defLoc(), { shopsOnly: true })}</select></label>` : ""}
       <label class="chk"><input type="checkbox" name="print" checked> Print a refund slip (80mm)</label>`,
     onSubmit: async f => {
       const rate = SHOP_CFG.GST_RATE, out = [];
@@ -798,7 +868,7 @@ function refundDialog(s) {
       }
       if (!out.length) { toast("Nothing to refund"); return false; }
       const totT = out.reduce((a, l) => a + toT(l.amount), 0), gst = out.reduce((a, l) => a + toT(l.gst), 0), ref = newRef(), no = nextReceiptNo(tillSettings().code || "R");
-      const fields = { Title: no, SaleDate: today(), SaleTime: hhmm(new Date()), SoldBy: me(), Till: tillSettings().code || "", CustomerName: s.CustomerName || "", CustomerPhone: s.CustomerPhone || "",
+      const fields = { Title: no, SaleDate: today(), SaleTime: hhmm(new Date()), SoldBy: me(), Till: tillSettings().code || "", LocRef: f.loc || s.LocRef || defLoc(), CustomerName: s.CustomerName || "", CustomerPhone: s.CustomerPhone || "",
         HolderRef: s.HolderRef || "", LicenceNo: s.LicenceNo || "", ItemCount: out.reduce((a, l) => a + l.qty, 0), Total: totT / 100, GST: gst / 100, Discount: out.reduce((a, l) => a + toT(l.disc), 0) / 100, Change: 0,
         PayMethod: f.method, Payments: JSON.stringify([{ method: f.method, amount: totT / 100, ref: "" }]), Lines: JSON.stringify(out.map(l => JSON.parse(JSON.stringify(l)))),
         SaleStatus: "Refund", RefundOf: s.ClientRef, Notes: `Refund of ${s.Title}: ${f.reason}`, ClientRef: ref };
@@ -815,38 +885,41 @@ function refundDialog(s) {
    SHOP REPORTS
    ===================================================================== */
 const SHOP_REPORTS = [["takings", "Takings"], ["byitem", "Sales by item"], ["stock", "Stock on hand"], ["low", "Low stock"], ["controlled", "Firearms & ammunition sold"]];
-const inRange = s => s.SaleDate >= SHOP.from && s.SaleDate <= SHOP.to && s.SaleStatus !== "Voided";
+const inRange = s => s.SaleDate >= SHOP.from && s.SaleDate <= SHOP.to && s.SaleStatus !== "Voided" && atLoc(s, SHOP.rloc);
+const locSub = () => SHOP.rloc ? esc(locName(SHOP.rloc)) : "All locations";
 function pageShopReports() {
   SHOP.from ||= today(); SHOP.to ||= today();
   const dated = ["takings", "byitem", "controlled"].includes(SHOP.rep);
   $("#shopBody").innerHTML = `<div class="bar noprint">${SHOP_REPORTS.map(([k, t]) => `<button class="btn sm ${k === SHOP.rep ? "primary" : ""}" data-rep="${k}" type="button">${t}</button>`).join(" ")}<span class="grow"></span>
       ${dated ? `<label style="margin:0">From<input type="date" id="rf" value="${esc(SHOP.from)}"></label><label style="margin:0">To<input type="date" id="rt" value="${esc(SHOP.to)}"></label>`
-        : `<select id="rd" style="max-width:220px"><option value="">All departments</option>${depts().map(d => `<option ${d === SHOP.rdept ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>`}</div>
+        : `<select id="rd" style="max-width:220px"><option value="">All departments</option>${depts().map(d => `<option ${d === SHOP.rdept ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>`}
+      <select id="rl" style="max-width:220px">${locOptions(SHOP.rloc, { all: "All locations", shopsOnly: dated })}</select></div>
     <div id="rep" class="card"></div>`;
   $$("[data-rep]").forEach(b => b.onclick = () => { SHOP.rep = b.dataset.rep; pageShopReports(); });
   if ($("#rf")) { $("#rf").onchange = e => { SHOP.from = e.target.value || today(); pageShopReports(); }; $("#rt").onchange = e => { SHOP.to = e.target.value || today(); pageShopReports(); }; }
   if ($("#rd")) $("#rd").onchange = e => { SHOP.rdept = e.target.value; pageShopReports(); };
+  $("#rl").onchange = e => { SHOP.rloc = e.target.value; pageShopReports(); };
   ({ takings: repTakings, byitem: repByItem, stock: repStock, low: repLow, controlled: repControlled })[SHOP.rep]();
 }
-const period = () => SHOP.from === SHOP.to ? esc(fmtDate(SHOP.from)) : `${esc(fmtDate(SHOP.from))} to ${esc(fmtDate(SHOP.to))}`;
+const period = () => (SHOP.from === SHOP.to ? esc(fmtDate(SHOP.from)) : `${esc(fmtDate(SHOP.from))} to ${esc(fmtDate(SHOP.to))}`) + " · " + locSub();
 const sumTable = (title, m) => `<div><div class="subhead">${title}</div><table class="rows"><tbody>${[...m].sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="r">${K(v)}</td></tr>`).join("") || `<tr><td class="muted">none</td></tr>`}</tbody></table></div>`;
 function repTakings() {
   const ss = SHOP.sales.filter(inRange), add = (m, k, v) => m.set(k || "-", (m.get(k || "-") || 0) + v);
-  const byPay = new Map(), byDept = new Map(), byWho = new Map(), byTill = new Map();
+  const byPay = new Map(), byDept = new Map(), byWho = new Map(), byTill = new Map(), byLoc = new Map();
   let tot = 0, gst = 0, disc = 0, nSales = 0, nRef = 0, refT = 0;
   for (const s of ss) {
     const t = toT(s.Total); tot += t; gst += toT(s.GST); disc += toT(s.Discount);
     if (s.SaleStatus === "Refund") { nRef++; refT += t; } else nSales++;
     for (const p of salePays(s)) add(byPay, p.method, toT(p.amount) - (p.method === "Cash" ? toT(s.Change) : 0));
     for (const l of saleLines(s)) add(byDept, l.dept, toT(l.amount));
-    add(byWho, staffName(s.SoldBy), t); add(byTill, s.Till, t);
+    add(byWho, staffName(s.SoldBy), t); add(byTill, s.Till, t); add(byLoc, locName(s.LocRef), t);
   }
   $("#rep").innerHTML = repHead("Takings", period()) + `<div class="tiles">
       <div class="tile">Takings<b>${K(tot)}</b></div><div class="tile">GST included<b>${K(gst)}</b></div><div class="tile">Excluding GST<b>${K(tot - gst)}</b></div>
       <div class="tile">Sales<b>${nSales}</b></div><div class="tile">Refunds<b>${nRef}${nRef ? ` <span class="small">${K(refT)}</span>` : ""}</b></div><div class="tile">Discounts given<b>${K(disc)}</b></div></div>
-    <div class="grid2">${sumTable("By payment method (cash after change)", byPay)}${sumTable("By department", byDept)}${sumTable("By staff", byWho)}${sumTable("By till", byTill)}</div>`;
-  wireRepButtons(() => downloadCsv(`Shop takings ${SHOP.from} to ${SHOP.to}.csv`, ["Receipt", "Date", "Time", "Till", "Sold by", "Customer", "Licence no", "Status", "Paid by", "Total", "GST", "Excl GST", "Discount"],
-    ss.map(s => [s.Title, s.SaleDate, s.SaleTime, s.Till, staffName(s.SoldBy), s.CustomerName, s.LicenceNo, s.SaleStatus, s.PayMethod, kina(toT(s.Total)), kina(toT(s.GST)), kina(toT(s.Total) - toT(s.GST)), kina(toT(s.Discount))])));
+    <div class="grid2">${sumTable("By payment method (cash after change)", byPay)}${sumTable("By department", byDept)}${shopLocs().length > 1 && !SHOP.rloc ? sumTable("By shop", byLoc) : ""}${sumTable("By staff", byWho)}${sumTable("By till", byTill)}</div>`;
+  wireRepButtons(() => downloadCsv(`Shop takings ${SHOP.from} to ${SHOP.to}.csv`, ["Receipt", "Date", "Time", "Shop", "Till", "Sold by", "Customer", "Licence no", "Status", "Paid by", "Total", "GST", "Excl GST", "Discount"],
+    ss.map(s => [s.Title, s.SaleDate, s.SaleTime, locName(s.LocRef), s.Till, staffName(s.SoldBy), s.CustomerName, s.LicenceNo, s.SaleStatus, s.PayMethod, kina(toT(s.Total)), kina(toT(s.GST)), kina(toT(s.Total) - toT(s.GST)), kina(toT(s.Discount))])));
 }
 function repByItem() {
   const admin = isAdmin(), m = new Map();
@@ -867,32 +940,32 @@ function repStock() {
   const admin = isAdmin(), its = SHOP.items.filter(it => it.Inactive !== "Yes" && !isService(it) && (!SHOP.rdept || it.Department === SHOP.rdept))
     .sort((a, b) => String(a.Department).localeCompare(String(b.Department)) || String(a.Title).localeCompare(String(b.Title)));
   let qty = 0, cost = 0, sell = 0;
-  for (const it of its) { const q = Math.max(0, onHand(it)); qty += q; cost += q * toT(it.Cost); sell += q * toT(it.Sell); }
-  $("#rep").innerHTML = repHead("Stock on hand", (SHOP.rdept ? esc(SHOP.rdept) : "All departments") + " · as at " + esc(fmtDate(today()))) + `<div class="tiles"><div class="tile">Units<b>${qty}</b></div>
+  for (const it of its) { const q = Math.max(0, onHand(it, SHOP.rloc)); qty += q; cost += q * toT(it.Cost); sell += q * toT(it.Sell); }
+  $("#rep").innerHTML = repHead("Stock on hand", (SHOP.rdept ? esc(SHOP.rdept) : "All departments") + " · " + locSub() + " · as at " + esc(fmtDate(today()))) + `<div class="tiles"><div class="tile">Units<b>${qty}</b></div>
       ${admin ? `<div class="tile">Value at cost (excl GST)<b>${K(cost)}</b></div>` : ""}<div class="tile">Value at selling price<b>${K(sell)}</b></div></div>
     <table class="rows"><thead><tr><th>Barcode</th><th>Item</th><th>Department</th><th class="r">On hand</th>${admin ? `<th class="r">Cost each</th><th class="r">Value at cost</th>` : ""}<th class="r">Price</th></tr></thead><tbody>
-    ${its.map(it => `<tr><td class="mono">${esc(it.Barcode)}</td><td>${esc(it.Title)}</td><td>${esc(it.Department)}</td><td class="r">${onHand(it)}</td>
-      ${admin ? `<td class="r">${K(toT(it.Cost))}</td><td class="r">${K(Math.max(0, onHand(it)) * toT(it.Cost))}</td>` : ""}<td class="r">${K(toT(it.Sell))}</td></tr>`).join("")}</tbody></table>`;
-  wireRepButtons(() => downloadCsv(`Shop stock on hand ${today()}.csv`, ["Barcode", "Item", "Department", "Brand", "On hand", ...(admin ? ["Cost each", "Value at cost"] : []), "Price"],
-    its.map(it => [it.Barcode, it.Title, it.Department, it.Brand, onHand(it), ...(admin ? [kina(toT(it.Cost)), kina(Math.max(0, onHand(it)) * toT(it.Cost))] : []), kina(toT(it.Sell))])));
+    ${its.map(it => `<tr><td class="mono">${esc(it.Barcode)}</td><td>${esc(it.Title)}</td><td>${esc(it.Department)}</td><td class="r">${onHand(it, SHOP.rloc)}</td>
+      ${admin ? `<td class="r">${K(toT(it.Cost))}</td><td class="r">${K(Math.max(0, onHand(it, SHOP.rloc)) * toT(it.Cost))}</td>` : ""}<td class="r">${K(toT(it.Sell))}</td></tr>`).join("")}</tbody></table>`;
+  wireRepButtons(() => downloadCsv(`Shop stock on hand ${SHOP.rloc ? locName(SHOP.rloc) + " " : ""}${today()}.csv`, ["Barcode", "Item", "Department", "Brand", "On hand", ...(admin ? ["Cost each", "Value at cost"] : []), "Price"],
+    its.map(it => [it.Barcode, it.Title, it.Department, it.Brand, onHand(it, SHOP.rloc), ...(admin ? [kina(toT(it.Cost)), kina(Math.max(0, onHand(it, SHOP.rloc)) * toT(it.Cost))] : []), kina(toT(it.Sell))])));
 }
 function repLow() {
-  const its = SHOP.items.filter(it => it.Inactive !== "Yes" && !isService(it) && (!SHOP.rdept || it.Department === SHOP.rdept) && (shNum(it.MinQty) > 0 ? onHand(it) <= shNum(it.MinQty) : onHand(it) <= 0))
+  const its = SHOP.items.filter(it => it.Inactive !== "Yes" && !isService(it) && (!SHOP.rdept || it.Department === SHOP.rdept) && (shNum(it.MinQty) > 0 ? onHand(it, SHOP.rloc) <= shNum(it.MinQty) : onHand(it, SHOP.rloc) <= 0))
     .sort((a, b) => String(a.Department).localeCompare(String(b.Department)) || String(a.Title).localeCompare(String(b.Title)));
-  $("#rep").innerHTML = repHead("Low stock", "Items at or below their reorder level, and items with none on hand") + (its.length ? `<table class="rows"><thead><tr><th>Barcode</th><th>Item</th><th>Department</th><th>Brand</th><th class="r">On hand</th><th class="r">Reorder at</th></tr></thead><tbody>
-    ${its.map(it => `<tr><td class="mono">${esc(it.Barcode)}</td><td>${esc(it.Title)}</td><td>${esc(it.Department)}</td><td>${esc(it.Brand)}</td><td class="r">${stockTag(it)}</td><td class="r">${shNum(it.MinQty) || ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Nothing is low.</div>`);
-  wireRepButtons(() => downloadCsv(`Shop low stock ${today()}.csv`, ["Barcode", "Item", "Department", "Brand", "On hand", "Reorder at"], its.map(it => [it.Barcode, it.Title, it.Department, it.Brand, onHand(it), shNum(it.MinQty) || ""])));
+  $("#rep").innerHTML = repHead("Low stock", "Items at or below their reorder level, and items with none on hand · " + locSub()) + (its.length ? `<table class="rows"><thead><tr><th>Barcode</th><th>Item</th><th>Department</th><th>Brand</th><th class="r">On hand</th><th class="r">Reorder at</th></tr></thead><tbody>
+    ${its.map(it => `<tr><td class="mono">${esc(it.Barcode)}</td><td>${esc(it.Title)}</td><td>${esc(it.Department)}</td><td>${esc(it.Brand)}</td><td class="r">${stockTag(it, SHOP.rloc)}</td><td class="r">${shNum(it.MinQty) || ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">Nothing is low.</div>`);
+  wireRepButtons(() => downloadCsv(`Shop low stock ${today()}.csv`, ["Barcode", "Item", "Department", "Brand", "On hand", "Reorder at"], its.map(it => [it.Barcode, it.Title, it.Department, it.Brand, onHand(it, SHOP.rloc), shNum(it.MinQty) || ""])));
 }
 function repControlled() {
   const rows = [];
   for (const s of SHOP.sales.filter(inRange)) for (const l of saleLines(s)) if (l.control && l.control !== "None") rows.push({ s, l });
   rows.sort((a, b) => `${a.s.SaleDate} ${a.s.SaleTime}`.localeCompare(`${b.s.SaleDate} ${b.s.SaleTime}`));
-  $("#rep").innerHTML = repHead("Firearms & ammunition sold", period()) + (rows.length ? `<table class="rows"><thead><tr><th>Date</th><th>Receipt</th><th>Licence holder</th><th>Licence no</th><th>Item</th><th class="r">Qty</th><th>Serial no</th><th>Permit to Buy</th><th>Sold by</th></tr></thead><tbody>
-    ${rows.map(({ s, l }) => `<tr><td class="nowrap">${esc(fmtDate(s.SaleDate))} ${esc(s.SaleTime || "")}</td><td class="mono">${esc(s.Title)}${s.SaleStatus === "Refund" ? ` <span class="tag warn">refund</span>` : ""}</td>
+  $("#rep").innerHTML = repHead("Firearms & ammunition sold", period()) + (rows.length ? `<table class="rows"><thead><tr><th>Date</th><th>Receipt</th><th>Shop</th><th>Licence holder</th><th>Licence no</th><th>Item</th><th class="r">Qty</th><th>Serial no</th><th>Permit to Buy</th><th>Sold by</th></tr></thead><tbody>
+    ${rows.map(({ s, l }) => `<tr><td class="nowrap">${esc(fmtDate(s.SaleDate))} ${esc(s.SaleTime || "")}</td><td class="mono">${esc(s.Title)}${s.SaleStatus === "Refund" ? ` <span class="tag warn">refund</span>` : ""}</td><td>${esc(locName(s.LocRef))}</td>
       <td>${s.HolderRef ? `<a href="#/holder/${encodeURIComponent(s.HolderRef)}">${esc(s.CustomerName)}</a>` : esc(s.CustomerName)}</td><td class="mono">${esc(s.LicenceNo)}</td><td>${esc(l.desc)}</td><td class="r">${l.qty}</td>
       <td class="mono">${esc(l.serial || "")}</td><td>${esc([l.ptbNo, l.ptbDate ? fmtDate(l.ptbDate) : ""].filter(Boolean).join(" · "))}</td><td>${esc(staffName(s.SoldBy))}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No firearms, ammunition or magazines sold in these dates.</div>`);
-  wireRepButtons(() => downloadCsv(`Shop controlled items sold ${SHOP.from} to ${SHOP.to}.csv`, ["Date", "Time", "Receipt", "Status", "Licence holder", "Licence no", "Item", "Barcode", "Qty", "Serial no", "PTB no", "PTB date", "Sold by"],
-    rows.map(({ s, l }) => [s.SaleDate, s.SaleTime, s.Title, s.SaleStatus, s.CustomerName, s.LicenceNo, l.desc, l.barcode, l.qty, l.serial || "", l.ptbNo || "", l.ptbDate || "", staffName(s.SoldBy)])));
+  wireRepButtons(() => downloadCsv(`Shop controlled items sold ${SHOP.from} to ${SHOP.to}.csv`, ["Date", "Time", "Receipt", "Status", "Shop", "Licence holder", "Licence no", "Item", "Barcode", "Qty", "Serial no", "PTB no", "PTB date", "Sold by"],
+    rows.map(({ s, l }) => [s.SaleDate, s.SaleTime, s.Title, s.SaleStatus, locName(s.LocRef), s.CustomerName, s.LicenceNo, l.desc, l.barcode, l.qty, l.serial || "", l.ptbNo || "", l.ptbDate || "", staffName(s.SoldBy)])));
 }
 
 /* =====================================================================
@@ -909,6 +982,7 @@ function pageImport() {
       <div class="tiles"><div class="tile">New items<b>${P.add.length}</b></div><div class="tile">Details changed<b>${P.update.length}</b></div><div class="tile">Unchanged<b>${P.same}</b></div><div class="tile">Can't be used<b>${P.skip.length}</b></div></div>
       ${P.skip.length ? `<p class="small">Not imported: ${P.skip.slice(0, 10).map(x => `${esc(x.f.Title || x.f.Barcode || "(blank)")} - ${esc(x.why)}`).join("; ")}${P.skip.length > 10 ? " …" : ""}</p>` : ""}
       ${P.update.length ? `<details><summary class="small">Show the ${P.update.length} changed item${P.update.length === 1 ? "" : "s"}</summary><table class="rows small"><tbody>${P.update.slice(0, 200).map(u => `<tr><td>${esc(u.item.Title)}</td><td>${u.changes.map(c => `${esc(c)}: ${esc(String(u.item[c] ?? ""))} → <b>${esc(String(u.fields[c]))}</b>`).join("<br>")}</td></tr>`).join("")}</tbody></table></details>` : ""}
+      <label style="max-width:340px">New items' stock is at<select id="impLoc">${locOptions(SHOP.impLoc || defLoc())}</select></label>
       <label class="chk"><input type="checkbox" id="impUpd" ${P.update.length ? "checked" : "disabled"}> Update the ${P.update.length} changed item${P.update.length === 1 ? "" : "s"}</label>
       <div id="impProg"></div>
       <button class="btn primary" type="button" id="impGo" ${P.add.length + P.update.length ? "" : "disabled"}>Import</button> <button class="btn" type="button" id="impX">Cancel</button></div>` : ""}`;
@@ -922,10 +996,12 @@ function pageImport() {
   $("#impX").onclick = () => { SHOP.plan = null; pageImport(); };
   $("#impGo").onclick = async () => {
     if (!online()) return toast("Importing needs an internet connection");
+    const impLoc = $("#impLoc").value; if (!impLoc) return toast("Add the shop's locations first (Locations tab)");
+    SHOP.impLoc = impLoc;
     const upd = $("#impUpd").checked, btn = $("#impGo"); btn.disabled = true; $("#impX").disabled = true;
     if (!DEMO && !siteId) await getSite();
     const jobs = [...P.add.map(f => async () => {
-        const { Quantity, ...rest } = f, fields = { ...rest, OpeningQty: Math.round(Quantity), OpeningDate: today(), ClientRef: newRef() };
+        const { Quantity, ...rest } = f, fields = { ...rest, OpeningQty: Math.round(Quantity), OpeningLoc: impLoc, OpeningDate: today(), ClientRef: newRef() };
         SHOP.items.push(await saveItem(LISTS.items, null, fields));
       }), ...(upd ? P.update.filter(u => notLocal(u.item)).map(u => async () => { await saveItem(LISTS.items, u.item.id, u.fields); Object.assign(u.item, u.fields); }) : [])];
     let done = 0; const errs = [], prog = $("#impProg"), total = jobs.length;
@@ -953,10 +1029,10 @@ function pageImport() {
    ===================================================================== */
 /* ZD's numbering: the date and the number of the day (20201013-1); quotes and invoices count separately */
 const docNo = (ymdStr, n) => `${String(ymdStr).replace(/-/g, "")}-${n}`;
-function nextDocNumber(docs, kind, ymdStr) {
-  const stem = String(ymdStr).replace(/-/g, "") + "-"; let n = 0;
+function nextDocNumber(docs, kind, ymdStr, prefix = "") {
+  const stem = prefix + String(ymdStr).replace(/-/g, "") + "-"; let n = 0;
   for (const d of docs) if (d.Kind === kind && String(d.Title || "").startsWith(stem)) n = Math.max(n, parseInt(String(d.Title).slice(stem.length), 10) || 0);
-  return docNo(ymdStr, n + 1);
+  return prefix + docNo(ymdStr, n + 1);
 }
 const docLineAmtT = l => toT(l.price) * shNum(l.qty);
 function docTotals(lines, rate = 0.1) { let totalT = 0, gst = 0; for (const l of lines) { const a = docLineAmtT(l); totalT += a; gst += gstT(a, l.taxed !== false, rate); } return { totalT, gstT: gst }; }
@@ -977,10 +1053,11 @@ function xeroAmounts(amountT, qty, taxed, rate, mode) {
 }
 const money2 = t => (Math.round(t) / 100).toFixed(2);
 /* The till's takings for one day, by department and GST: invoices paid at the till are left out (the invoice goes to Xero itself) */
-function tillDayLines(sales, date) {
+function tillDayLines(sales, date, loc = "", defLoc = "") {
   const m = new Map();
   for (const s of sales) {
     if (s.SaleDate !== date || s.SaleStatus === "Voided" || s.SourceRef) continue;
+    if (loc && (s.LocRef || defLoc) !== loc) continue;
     for (const l of saleLines(s)) {
       const a = toT(l.amount); if (!a) continue;
       const k = `${l.dept || "Other"}|${l.taxed ? 1 : 0}`, r = m.get(k) || m.set(k, { dept: l.dept || "Other", taxed: !!l.taxed, amountT: 0 }).get(k);
@@ -989,12 +1066,15 @@ function tillDayLines(sales, date) {
   }
   return [...m.values()].filter(r => r.amountT).sort((a, b) => a.dept.localeCompare(b.dept));
 }
-/* rows for the CSV: one per invoice line, then one per department for each day of till sales */
-function xeroRows(invoices, days, cfg = SHOP_CFG) {
+/* rows for the CSV: one per invoice line, then one per department for each shop's day of till sales.
+   optFor(locRef) gives the shop's Xero tracking option (the location's own, or its name). */
+function xeroRows(invoices, days, cfg = SHOP_CFG, optFor = () => "") {
   const X = cfg.XERO, rate = cfg.GST_RATE, rows = [];
   const row = o => rows.push(XERO_HEAD.map(h => o[h] ?? ""));
-  const common = { AccountCode: X.ACCOUNT_CODE, TrackingName1: X.TRACKING_NAME, TrackingOption1: X.TRACKING_NAME ? X.TRACKING_OPTION : "", Currency: X.CURRENCY };
+  const track = loc => ({ TrackingName1: X.TRACKING_NAME, TrackingOption1: X.TRACKING_NAME ? (optFor(loc) || X.TRACKING_OPTION || "") : "" });
+  const base = { AccountCode: X.ACCOUNT_CODE, Currency: X.CURRENCY };
   for (const d of invoices) {
+    const common = { ...base, ...track(d.LocRef) };
     const addr = String(d.Address || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
     for (const l of docLines(d)) {
       const taxed = l.taxed !== false, a = xeroAmounts(docLineAmtT(l), l.qty, taxed, rate, X.AMOUNTS);
@@ -1005,9 +1085,9 @@ function xeroRows(invoices, days, cfg = SHOP_CFG) {
     }
   }
   for (const day of days) for (const r of day.lines) {
-    const a = xeroAmounts(r.amountT, 1, r.taxed, rate, X.AMOUNTS);
-    row({ ...common, ContactName: X.CASH_CONTACT, InvoiceNumber: `POS-${day.date.replace(/-/g, "")}`, Reference: `Shop till sales ${day.date}`, InvoiceDate: day.date, DueDate: day.date,
-      Description: `Till sales ${day.date} - ${r.dept}${r.taxed ? "" : " (no GST)"}`, Quantity: 1, UnitAmount: money2(a.unitT), TaxType: r.taxed ? X.TAX_GST : X.TAX_NONE, TaxAmount: money2(a.taxT) });
+    const a = xeroAmounts(r.amountT, 1, r.taxed, rate, X.AMOUNTS), common = { ...base, ...track(day.loc) };
+    row({ ...common, ContactName: X.CASH_CONTACT, InvoiceNumber: `POS-${day.date.replace(/-/g, "")}${day.code ? "-" + day.code : ""}`, Reference: `${day.name ? day.name + " " : "Shop "}till sales ${day.date}`, InvoiceDate: day.date, DueDate: day.date,
+      Description: `Till sales ${day.date}${day.name ? " " + day.name : ""} - ${r.dept}${r.taxed ? "" : " (no GST)"}`, Quantity: 1, UnitAmount: money2(a.unitT), TaxType: r.taxed ? X.TAX_GST : X.TAX_NONE, TaxAmount: money2(a.taxT) });
   }
   return rows;
 }
@@ -1074,7 +1154,7 @@ function pageDocs() {
 
 /* ---------------- editor ---------------- */
 const blankDoc = kind => ({ Kind: kind, DocDate: today(), DueDate: addDays(today(), kind === "Quote" ? SHOP_CFG.QUOTE_VALID_DAYS : SHOP_CFG.INVOICE_DUE_DAYS),
-  DocStatus: kind === "Quote" ? "Open" : "Unpaid", CustomerName: "", Attn: "", Address: "", Phone: "", Email: "", HolderRef: "", LicenceNo: "", Reference: "", Notes: "" });
+  DocStatus: kind === "Quote" ? "Open" : "Unpaid", LocRef: tillLoc(), CustomerName: "", Attn: "", Address: "", Phone: "", Email: "", HolderRef: "", LicenceNo: "", Reference: "", Notes: "" });
 function pageDoc() {
   const key = S.sub || "", entering = SHOP.enterDoc; SHOP.enterDoc = false;
   if (SHOP.keepEdit) { SHOP.keepEdit = false; S.dirty = true; }
@@ -1109,6 +1189,7 @@ function pageDoc() {
         <label>Address<textarea data-d="Address" rows="2" ${ro}>${esc(d.Address)}</textarea></label>
         <div class="grid2"><label>Phone<input data-d="Phone" value="${esc(d.Phone)}" ${ro}></label><label>Email (Xero contact)<input data-d="Email" value="${esc(d.Email)}" ${ro}></label></div></div>
       <div class="card"><h3>Details</h3>
+        ${shopLocs().length > 1 ? `<label>Shop<select data-d="LocRef" ${ro}>${locOptions(d.LocRef || defLoc(), { shopsOnly: true })}</select></label>` : ""}
         <div class="grid2"><label>Date<input type="date" data-d="DocDate" value="${esc(d.DocDate)}" ${ro || (E.isNew ? "" : "disabled")}></label>
           <label>${quote ? "Valid until" : "Due"}<input type="date" data-d="DueDate" value="${esc(d.DueDate)}" ${ro}></label></div>
         <label>Reference / order no<input data-d="Reference" value="${esc(d.Reference)}" ${ro}></label>
@@ -1174,7 +1255,7 @@ function pageDoc() {
   $("#dPrint").onclick = () => { if (needSaved()) printDoc(docDocument(SHOP.docs.find(x => x.ClientRef === d.ClientRef) || d)); };
   $("#dCopy").onclick = () => {
     const kind = quote ? "Quote" : "Invoice", nd = blankDoc(kind);
-    for (const k of ["CustomerName", "Attn", "Address", "Phone", "Email", "HolderRef", "LicenceNo", "Notes"]) nd[k] = d[k] || "";
+    for (const k of ["CustomerName", "Attn", "Address", "Phone", "Email", "HolderRef", "LicenceNo", "Notes", "LocRef"]) nd[k] = d[k] || nd[k] || "";
     SHOP.edit = { key: "new-" + kind, isNew: true, d: nd, lines: JSON.parse(JSON.stringify(E.lines)), target: null };
     S.dirty = false; SHOP.keepEdit = true; location.hash = "#/shop/doc/new-" + kind;
   };
@@ -1198,7 +1279,7 @@ function pageDoc() {
 function docFields(d, lines) {
   const t = docTotals(lines, SHOP_CFG.GST_RATE);
   return { Title: d.Title, Kind: d.Kind, DocDate: d.DocDate, DueDate: d.DueDate || "", CustomerName: String(d.CustomerName || "").trim(), Attn: d.Attn || "", Address: d.Address || "",
-    Phone: d.Phone || "", Email: String(d.Email || "").trim(), HolderRef: d.HolderRef || "", LicenceNo: d.LicenceNo || "", Reference: d.Reference || "", Notes: d.Notes || "",
+    Phone: d.Phone || "", Email: String(d.Email || "").trim(), HolderRef: d.HolderRef || "", LicenceNo: d.LicenceNo || "", Reference: d.Reference || "", Notes: d.Notes || "", LocRef: d.LocRef || defLoc(),
     Lines: JSON.stringify(lines.map(l => ({ item: l.item || "", barcode: l.barcode || "", desc: String(l.desc || "").trim(), qty: shNum(l.qty), price: toT(l.price) / 100, taxed: l.taxed !== false,
       includes: (l.includes || []).map(x => ({ item: x.item, barcode: x.barcode, desc: x.desc, qty: shNum(x.qty) })) }))),
     Total: t.totalT / 100, GST: t.gstT / 100, DocStatus: d.DocStatus, FromRef: d.FromRef || "", FromNo: d.FromNo || "", PreparedBy: d.PreparedBy || me() };
@@ -1260,7 +1341,7 @@ function docDocument(d) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc((quote ? "Quotation " : "Invoice ") + d.Title)}</title><style>${DOC_CSS}</style></head><body>
     <div class="lh"><div><div class="nm">${esc(C.NAME)}</div>${C.LEGAL ? `<div class="legal">${esc(C.LEGAL)}</div>` : ""}</div>
       <table class="ct" style="width:auto">${C.PHONE ? `<tr><td>T:</td><td>${esc(C.PHONE)}</td></tr>` : ""}${C.EMAIL ? `<tr><td>E:</td><td>${esc(C.EMAIL)}</td></tr>` : ""}</table></div>
-    <div class="addr">${esc(C.ADDRESS)}${C.TIN ? ` &nbsp;·&nbsp; TIN ${esc(C.TIN)}` : ""}${C.GST_NO ? ` &nbsp;·&nbsp; GST ${esc(C.GST_NO)}` : ""}</div>
+    <div class="addr">${esc(locOf(d.LocRef)?.Address ? String(locOf(d.LocRef).Address).replace(/\r?\n/g, ", ") : C.ADDRESS)}${C.TIN ? ` &nbsp;·&nbsp; TIN ${esc(C.TIN)}` : ""}${C.GST_NO ? ` &nbsp;·&nbsp; GST ${esc(C.GST_NO)}` : ""}</div>
     <table class="to"><tr><td style="width:55px">To:</td><td><b>${esc(d.CustomerName)}</b>${d.Address ? "<br>" + esc(d.Address).replace(/\n/g, "<br>") : ""}</td><td style="width:220px">Date: ${esc(fmtDate(d.DocDate))}</td></tr>
       ${d.Attn ? `<tr><td>Attn.:</td><td>${esc(d.Attn)}</td><td>${d.Phone ? "Tel: " + esc(d.Phone) : ""}</td></tr>` : d.Phone ? `<tr><td></td><td></td><td>Tel: ${esc(d.Phone)}</td></tr>` : ""}
       ${d.LicenceNo ? `<tr><td></td><td>Firearms licence no ${esc(d.LicenceNo)}</td><td></td></tr>` : ""}
@@ -1289,9 +1370,14 @@ function pageXero() {
   const inR = dt => dt >= SHOP.xfrom && dt <= SHOP.xto;
   const invs = SHOP.docs.filter(d => d.Kind === "Invoice" && d.DocStatus !== "Cancelled" && inR(d.DocDate) && (SHOP.xshow || !d.XeroExported))
     .sort((a, b) => String(a.DocDate).localeCompare(String(b.DocDate)) || String(a.Title).localeCompare(String(b.Title), undefined, { numeric: true }));
-  const dates = [...new Set(SHOP.sales.filter(s => inR(s.SaleDate) && !s.SourceRef && s.SaleStatus !== "Voided").map(s => s.SaleDate))].sort();
-  const dayRow = date => SHOP.docs.find(x => x.Kind === "TillDay" && x.DocDate === date);
-  const days = dates.map(date => ({ date, lines: tillDayLines(SHOP.sales, date), done: dayRow(date)?.XeroExported || "" })).filter(x => x.lines.length && (SHOP.xshow || !x.done));
+  // one draft per shop per day
+  const many = shopLocs().length > 1, dl = defLoc();
+  const keys = [...new Set(SHOP.sales.filter(s => inR(s.SaleDate) && !s.SourceRef && s.SaleStatus !== "Voided").map(s => `${s.SaleDate}|${s.LocRef || dl}`))].sort();
+  const dayRow = (date, loc) => SHOP.docs.find(x => x.Kind === "TillDay" && x.DocDate === date && (x.LocRef || dl) === loc);
+  const days = keys.map(k => { const [date, loc] = k.split("|"), lo = locOf(loc);
+      return { key: k, date, loc, name: many ? lo?.Title || "" : "", code: many ? String(lo?.LocCode || "").toUpperCase() : "", lines: tillDayLines(SHOP.sales, date, loc, dl), done: dayRow(date, loc)?.XeroExported || "" }; })
+    .filter(x => x.lines.length && (SHOP.xshow || !x.done));
+  const optFor = loc => locOf(loc)?.XeroOption || locName(loc);
   SHOP.xsel ||= {};
   const sel = (k, done) => SHOP.xsel[k] ?? !done;          // ticked unless already exported
   $("#shopBody").innerHTML = `<div class="bar"><label style="margin:0">From<input type="date" id="xf" value="${esc(SHOP.xfrom)}"></label><label style="margin:0">To<input type="date" id="xt" value="${esc(SHOP.xto)}"></label>
@@ -1299,13 +1385,13 @@ function pageXero() {
       <button class="btn primary" type="button" id="xGo">Download for Xero</button></div>
     <div class="banner info">Makes a CSV that Xero imports as <b>draft</b> invoices, as PSP HUB does. In Xero: <b>Sales → Invoices → Import</b>, choose the file, and when asked how amounts are entered choose
       <b>${X.AMOUNTS === "Exclusive" ? "Tax exclusive" : "Tax inclusive"}</b>. Check the drafts in Xero, then approve them. Each day's till takings go as one invoice to <b>${esc(X.CASH_CONTACT)}</b>
-      (POS-date), by department; sales that paid an invoice are left out of it, because the invoice itself goes. Account code <b>${esc(X.ACCOUNT_CODE)}</b>, tax types "${esc(X.TAX_GST)}" / "${esc(X.TAX_NONE)}" (ZD_SHOP.XERO in zd-config.js).</div>
-    <div class="card"><h3>Invoices</h3>${invs.length ? `<table class="rows"><thead><tr><th></th><th>Invoice</th><th>Date</th><th>Customer</th><th>Status</th><th class="r">Total</th><th>Exported</th></tr></thead><tbody>
+      (POS-date${many ? "-shop code, one per shop" : ""}), by department; sales that paid an invoice are left out of it, because the invoice itself goes. Account code <b>${esc(X.ACCOUNT_CODE)}</b>, tax types "${esc(X.TAX_GST)}" / "${esc(X.TAX_NONE)}"${X.TRACKING_NAME ? `, tracking category "<b>${esc(X.TRACKING_NAME)}</b>" with each shop's option (${shopLocs().map(l => esc(optFor(l.ClientRef))).join(", ") || "add the shops under Locations"}) - these must already exist in Xero` : ""} (ZD_SHOP.XERO in zd-config.js).</div>
+    <div class="card"><h3>Invoices</h3>${invs.length ? `<table class="rows"><thead><tr><th></th><th>Invoice</th><th>Date</th>${many ? "<th>Shop</th>" : ""}<th>Customer</th><th>Status</th><th class="r">Total</th><th>Exported</th></tr></thead><tbody>
       ${invs.map(d => `<tr><td><input type="checkbox" data-x="i:${esc(d.ClientRef)}" ${sel("i:" + d.ClientRef, d.XeroExported) ? "checked" : ""}></td>
-        <td class="mono"><a href="#/shop/doc/${encodeURIComponent(d.ClientRef)}">${esc(d.Title)}</a></td><td>${esc(fmtDate(d.DocDate))}</td><td>${esc(d.CustomerName)}</td><td>${esc(docState(d))}</td>
+        <td class="mono"><a href="#/shop/doc/${encodeURIComponent(d.ClientRef)}">${esc(d.Title)}</a></td><td>${esc(fmtDate(d.DocDate))}</td>${many ? `<td>${esc(locName(d.LocRef))}</td>` : ""}<td>${esc(d.CustomerName)}</td><td>${esc(docState(d))}</td>
         <td class="r">${K(toT(d.Total))}</td><td>${d.XeroExported ? esc(fmtDate(d.XeroExported)) : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No invoices to export in these dates.</div>`}</div>
-    <div class="card"><h3>Till takings (one draft invoice per day)</h3>${days.length ? `<table class="rows"><thead><tr><th></th><th>Day</th><th>Departments</th><th class="r">Takings</th><th>Exported</th></tr></thead><tbody>
-      ${days.map(x => `<tr><td><input type="checkbox" data-x="d:${x.date}" ${sel("d:" + x.date, x.done) ? "checked" : ""}></td><td>${esc(fmtDate(x.date))} <span class="small muted mono">POS-${x.date.replace(/-/g, "")}</span></td>
+    <div class="card"><h3>Till takings (one draft invoice per day)</h3>${days.length ? `<table class="rows"><thead><tr><th></th><th>Day</th>${many ? "<th>Shop</th>" : ""}<th>Departments</th><th class="r">Takings</th><th>Exported</th></tr></thead><tbody>
+      ${days.map(x => `<tr><td><input type="checkbox" data-x="d:${esc(x.key)}" ${sel("d:" + x.key, x.done) ? "checked" : ""}></td><td>${esc(fmtDate(x.date))} <span class="small muted mono">POS-${x.date.replace(/-/g, "")}${x.code ? "-" + esc(x.code) : ""}</span></td>${many ? `<td>${esc(x.name)}</td>` : ""}
         <td class="small">${x.lines.map(r => `${esc(r.dept)}${r.taxed ? "" : " (no GST)"} ${K(r.amountT)}`).join(" · ")}</td><td class="r">${K(x.lines.reduce((a, r) => a + r.amountT, 0))}</td><td>${x.done ? esc(fmtDate(x.done)) : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">No till takings to export in these dates.</div>`}</div>`;
   $("#xf").onchange = e => { SHOP.xfrom = e.target.value || SHOP.xfrom; pageXero(); };
@@ -1314,17 +1400,177 @@ function pageXero() {
   $$("[data-x]").forEach(cb => cb.onchange = () => { SHOP.xsel[cb.dataset.x] = cb.checked; });
   $("#xGo").onclick = async () => {
     const pick = $$("[data-x]").filter(cb => cb.checked).map(cb => cb.dataset.x);
-    const pi = invs.filter(d => pick.includes("i:" + d.ClientRef)), pd = days.filter(x => pick.includes("d:" + x.date));
+    const pi = invs.filter(d => pick.includes("i:" + d.ClientRef)), pd = days.filter(x => pick.includes("d:" + x.key));
     if (!pi.length && !pd.length) return toast("Nothing ticked to export");
     const unpaid = pi.filter(d => d.DocStatus !== "Paid").length;
     if (unpaid && !await ask(`${unpaid} of the invoices ${unpaid === 1 ? "isn't" : "aren't"} paid yet (proforma). Export ${unpaid === 1 ? "it" : "them"} to Xero too?`, { title: "Unpaid invoices", yes: "Export them too" })) return;
-    const csv = xeroCsv(xeroRows(pi, pd)), a = document.createElement("a");
+    const csv = xeroCsv(xeroRows(pi, pd, SHOP_CFG, optFor)), a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `ZD Xero draft invoices ${SHOP.xfrom} to ${SHOP.xto}.csv`;
     document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     for (const d of pi) await saveDoc(d.ClientRef, { XeroExported: today() }, `Invoice ${d.Title} exported to Xero`);
     for (const x of pd) { const tot = x.lines.reduce((s, r) => s + r.amountT, 0), gst = x.lines.reduce((s, r) => s + gstT(r.amountT, r.taxed, SHOP_CFG.GST_RATE), 0);
-      await saveDoc("tillday" + x.date.replace(/-/g, ""), { Title: `POS-${x.date.replace(/-/g, "")}`, Kind: "TillDay", DocDate: x.date, Total: tot / 100, GST: gst / 100, XeroExported: today(), DocStatus: "Exported" }, `Till takings ${x.date} exported to Xero`); }
+      await saveDoc("tillday" + x.date.replace(/-/g, "") + (x.loc === dl ? "" : String(x.loc).slice(0, 8)), { Title: `POS-${x.date.replace(/-/g, "")}${x.code ? "-" + x.code : ""}`, Kind: "TillDay", DocDate: x.date, LocRef: x.loc, Total: tot / 100, GST: gst / 100, XeroExported: today(), DocStatus: "Exported" }, `Till takings ${x.date} exported to Xero`); }
     logActivity("Shop Xero export", null, null, `${pi.length} invoice${pi.length === 1 ? "" : "s"}${pi.length ? " (" + pi.map(d => d.Title).join(", ") + ")" : ""}, ${pd.length} day${pd.length === 1 ? "" : "s"} of till takings`);
     SHOP.xsel = {}; toast(`Downloaded: ${pi.length} invoice${pi.length === 1 ? "" : "s"} and ${pd.length} day${pd.length === 1 ? "" : "s"} of till takings - import it into Xero`); pageXero();
   };
+}
+
+/* =====================================================================
+   LOCATIONS (Admin): the shops and warehouses
+   ===================================================================== */
+function pageLocations() {
+  const rows = [...SHOP.locs].sort(locSort), units = l => SHOP.items.reduce((a, it) => a + Math.max(0, onHand(it, l.ClientRef)), 0);
+  $("#shopBody").innerHTML = `<div class="bar"><span class="muted">Shops have tills and sell; warehouses only hold stock (receive, transfer, count). The first shop in the list is the main one: anything recorded before locations were set up counts there.</span>
+      <span class="grow"></span><button class="btn primary" type="button" id="newLoc">+ New location</button></div>
+    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>Order</th><th>Name</th><th>Code</th><th>Type</th><th>Address</th><th>Phone</th><th>Xero option</th><th class="r">Units in stock</th><th></th></tr></thead><tbody>
+      ${rows.map(l => `<tr class="go" data-l="${esc(l.ClientRef)}"><td>${shNum(l.SortOrder)}</td><td><b>${esc(l.Title)}</b>${l.ClientRef === defLoc() ? ` <span class="tag info">main shop</span>` : ""}</td><td class="mono">${esc(l.LocCode || "")}</td>
+        <td>${esc(l.LocType || "Shop")}</td><td class="small">${esc(String(l.Address || "").replace(/\r?\n/g, ", "))}</td><td>${esc(l.Phone || "")}</td><td>${l.LocType === "Warehouse" ? "" : esc(l.XeroOption || l.Title)}</td>
+        <td class="r">${units(l)}</td><td>${l.Active === "No" ? `<span class="tag">not in use</span>` : ""}${l._pending ? ` <span class="tag info">waiting to send</span>` : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">No locations yet. Add the shop that holds today's stock first (e.g. Gordons), then the other shops and the warehouses.</div>`}</div>`;
+  $("#newLoc").onclick = () => locDialog(null);
+  $$("tr[data-l]").forEach(tr => tr.onclick = () => locDialog(SHOP.locs.find(l => l.ClientRef === tr.dataset.l)));
+}
+function locDialog(l) {
+  const isNew = !l; l = l || { LocType: "Shop", Active: "Yes", SortOrder: (SHOP.locs.length + 1) * 10 };
+  openDialog({ title: isNew ? "New location" : l.Title, save: "Save",
+    body: `<div class="grid2"><label>Name *<input name="Title" value="${esc(l.Title || "")}" required placeholder="e.g. Gordons"></label>
+        <label>Short code (on till-takings numbers)<input name="LocCode" value="${esc(l.LocCode || "")}" maxlength="5" pattern="[A-Za-z0-9]{1,5}" placeholder="e.g. GOR"></label></div>
+      <div class="grid3"><label>Type<select name="LocType"><option ${l.LocType !== "Warehouse" ? "selected" : ""}>Shop</option><option ${l.LocType === "Warehouse" ? "selected" : ""}>Warehouse</option></select></label>
+        <label>Order in lists<input name="SortOrder" type="number" step="1" value="${shNum(l.SortOrder)}"></label>
+        <label>In use<select name="Active"><option value="Yes">Yes</option><option value="No" ${l.Active === "No" ? "selected" : ""}>No</option></select></label></div>
+      <label>Address (printed on this shop's receipts and documents)<textarea name="Address" rows="2">${esc(l.Address || "")}</textarea></label>
+      <div class="grid2"><label>Phone<input name="Phone" value="${esc(l.Phone || "")}"></label>
+        <label>Xero tracking option (shops)<input name="XeroOption" value="${esc(l.XeroOption || "")}" placeholder="the name, if blank"></label></div>`,
+    onSubmit: async f => {
+      if (SHOP.missing.includes(LISTS.locations)) { toast(`The ${LISTS.locations} list isn't set up - run the set-up script`); return false; }
+      if (!isNew && f.Active === "No" && SHOP.items.some(it => onHand(it, l.ClientRef) > 0) && !await ask(`${l.Title} still has stock on the records. Take it out of use anyway? (Transfer the stock out first.)`, { yes: "Take out of use", danger: true })) return false;
+      const ref = l.ClientRef || newRef(), fields = { Title: f.Title, LocCode: String(f.LocCode || "").toUpperCase(), LocType: f.LocType, SortOrder: shNum(f.SortOrder), Active: f.Active,
+        Address: f.Address, Phone: f.Phone, XeroOption: f.XeroOption, ClientRef: ref };
+      shopMerge(LISTS.locations, ref, fields); shopIndex();
+      await enqueue({ kind: "upsert", list: LISTS.locations, ref, label: `Location · ${f.Title}`, fields });
+      pageShop();
+    } });
+}
+
+/* =====================================================================
+   TRANSFERS - a docket from one location to another
+   Send: "Transfer out" at the sending location; the stock is in transit.
+   Receive: "Transfer in" at the receiving location, for what arrived.
+   A firearm goes as one line each, with its serial number.
+   ===================================================================== */
+const TR_FILTERS = [["transit", "In transit"], ["done", "Received"], ["all", "All"]];
+const TR_TAG = { "In transit": "warn", Received: "ok", "Received short": "bad", Cancelled: "" };
+const trUnits = d => docLines(d).reduce((a, l) => a + shNum(l.qty), 0);
+function pageTransfers() {
+  const q = SHOP.tq.trim().toLowerCase();
+  const base = SHOP.docs.filter(d => d.Kind === "Transfer" && (!q || [d.Title, locName(d.FromLoc), locName(d.ToLoc), d.Lines, d.Notes].some(v => String(v || "").toLowerCase().includes(q))));
+  const pass = (d, f) => f === "all" || (f === "transit" ? d.DocStatus === "In transit" : String(d.DocStatus).startsWith("Received"));
+  const rows = base.filter(d => pass(d, SHOP.tfilter)).sort((a, b) => String(b.DocDate).localeCompare(String(a.DocDate)) || String(b.Title).localeCompare(String(a.Title), undefined, { numeric: true }));
+  $("#shopBody").innerHTML = `<div class="bar"><input type="search" id="tq" placeholder="Number, location, item, serial…" value="${esc(SHOP.tq)}" style="max-width:300px"><span class="grow"></span>
+      <a class="btn primary" href="#/shop/transfer/new">+ New transfer</a></div>
+    <div class="chips" style="margin-bottom:12px">${TR_FILTERS.map(([f, t]) => `<button class="chip ${SHOP.tfilter === f ? "on" : ""}" data-tf="${f}">${t} <span class="muted">${base.filter(d => pass(d, f)).length}</span></button>`).join("")}</div>
+    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>Number</th><th>Sent</th><th>From</th><th>To</th><th class="r">Units</th><th>Status</th><th>Received</th></tr></thead><tbody>
+      ${rows.map(d => `<tr class="go" data-t="${esc(d.ClientRef)}"><td class="mono"><b>${esc(d.Title)}</b></td><td>${esc(fmtDate(d.DocDate))}</td><td>${esc(locName(d.FromLoc))}</td><td>${esc(locName(d.ToLoc))}</td>
+        <td class="r">${trUnits(d)}</td><td><span class="tag ${TR_TAG[d.DocStatus] || ""}">${esc(d.DocStatus)}</span>${d._pending ? ` <span class="tag info">waiting to send</span>` : ""}</td>
+        <td>${d.ReceivedDate ? `${esc(fmtDate(d.ReceivedDate))} <span class="small muted">${esc(staffName(d.ReceivedBy))}</span>` : ""}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">${SHOP.docs.some(d => d.Kind === "Transfer") ? "Nothing matches." : "No transfers yet."}</div>`}</div>`;
+  $("#tq").oninput = e => { SHOP.tq = e.target.value; const pos = e.target.selectionStart; pageTransfers(); const n = $("#tq"); n.focus(); n.setSelectionRange(pos, pos); };
+  $$("[data-tf]").forEach(b => b.onclick = () => { SHOP.tfilter = b.dataset.tf; pageTransfers(); });
+  $$("tr[data-t]").forEach(tr => tr.onclick = () => location.hash = "#/shop/transfer/" + encodeURIComponent(tr.dataset.t));
+}
+function pageTransfer() {
+  if ((S.sub || "new") === "new") return newTransfer();
+  const d = SHOP.docs.find(x => x.ClientRef === S.sub && x.Kind === "Transfer");
+  if (!d) { $("#shopBody").innerHTML = `<div class="card empty">That transfer isn't here. <a href="#/shop/transfers">Back to transfers</a></div>`; return; }
+  const lines = docLines(d), open = d.DocStatus === "In transit";
+  $("#shopBody").innerHTML = `<div class="bar"><h2>Transfer ${esc(d.Title)}</h2><span class="tag ${TR_TAG[d.DocStatus] || ""}">${esc(d.DocStatus)}</span><span class="grow"></span>
+      <button class="btn" type="button" id="trPrint">Print docket</button>
+      ${open && isAdmin() ? `<button class="btn danger" type="button" id="trCancel">Cancel transfer</button>` : ""}</div>
+    <div class="card"><div class="grid3"><div><div class="subhead">From</div><b>${esc(locName(d.FromLoc))}</b><div class="small muted">Sent ${esc(fmtDate(d.DocDate))} by ${esc(staffName(d.PreparedBy))}</div></div>
+      <div><div class="subhead">To</div><b>${esc(locName(d.ToLoc))}</b>${d.ReceivedDate ? `<div class="small muted">Received ${esc(fmtDate(d.ReceivedDate))} by ${esc(staffName(d.ReceivedBy))}</div>` : ""}</div>
+      <div>${d.Notes ? `<div class="subhead">Notes</div>${esc(d.Notes)}` : ""}</div></div></div>
+    <div class="card rowlist"><table class="rows"><thead><tr><th>Barcode</th><th>Item</th><th>Serial no</th><th class="r">Sent</th><th class="r">Received</th></tr></thead><tbody>
+      ${lines.map((l, i) => `<tr><td class="mono">${esc(l.barcode || "")}</td><td>${esc(l.desc)}</td><td class="mono">${esc(l.serial || "")}</td><td class="r">${shNum(l.qty)}</td>
+        <td class="r">${open && canEdit() ? `<input class="qty" type="number" min="0" max="${shNum(l.qty)}" step="1" data-rv="${i}" value="${shNum(l.qty)}">`
+          : l.recv != null ? (shNum(l.recv) < shNum(l.qty) ? `<span class="tag bad">${shNum(l.recv)}</span>` : shNum(l.recv)) : ""}</td></tr>`).join("")}</tbody></table></div>
+    ${open && canEdit() ? `<div class="bar"><span class="small muted">Count what arrived at ${esc(locName(d.ToLoc))}. Anything short is recorded on the docket as not received.</span><span class="grow"></span>
+      <button class="btn primary" type="button" id="trRecv">Receive at ${esc(locName(d.ToLoc))}</button></div>` : ""}`;
+  $("#trPrint").onclick = () => printDoc(transferDocket(SHOP.docs.find(x => x.ClientRef === d.ClientRef) || d));
+  if ($("#trRecv")) $("#trRecv").onclick = async () => {
+    const got = lines.map((l, i) => ({ ...l, recv: Math.min(shNum(l.qty), Math.max(0, Math.round(shNum($(`[data-rv="${i}"]`).value)))) }));
+    const short = got.reduce((a, l) => a + shNum(l.qty) - l.recv, 0);
+    if (!await ask(`Receive ${got.reduce((a, l) => a + l.recv, 0)} unit(s) into ${locName(d.ToLoc)}?${short ? `\n\n${short} unit(s) short - they'll be recorded as not received.` : ""}`, { title: "Receive transfer", yes: "Receive" })) return;
+    await postMoves(got.filter(l => l.recv > 0 && SHOP.byRef.has(l.item)).map(l => ({ it: SHOP.byRef.get(l.item), qty: l.recv, loc: d.ToLoc, type: "Transfer in", serial: l.serial || "" })), d.Title);
+    await saveDoc(d.ClientRef, { DocStatus: short ? "Received short" : "Received", ReceivedDate: today(), ReceivedBy: me(), Lines: JSON.stringify(got) }, `Transfer ${d.Title} received`);
+    toast(`Transfer ${d.Title} received${short ? ` - ${short} short` : ""}`); pageShop();
+  };
+  if ($("#trCancel")) $("#trCancel").onclick = async () => {
+    if (!await ask(`Cancel transfer ${d.Title}? The stock goes back on the records at ${locName(d.FromLoc)}.`, { title: "Cancel transfer", yes: "Cancel transfer", no: "Back", danger: true })) return;
+    await postMoves(lines.filter(l => SHOP.byRef.has(l.item)).map(l => ({ it: SHOP.byRef.get(l.item), qty: shNum(l.qty), loc: d.FromLoc, type: "Transfer cancelled", serial: l.serial || "" })), d.Title);
+    await saveDoc(d.ClientRef, { DocStatus: "Cancelled" }, `Transfer ${d.Title} cancelled`);
+    pageShop();
+  };
+}
+function newTransfer() {
+  const W = locsActive().filter(l => l.LocType === "Warehouse");
+  SHOP.tr ||= { from: (W[0] || {}).ClientRef || tillLoc(), to: tillLoc(), lines: [], notes: "" };
+  const T = SHOP.tr;
+  if (!locOf(T.from)) T.from = defLoc();
+  if (locsActive().length < 2) { $("#shopBody").innerHTML = `<div class="card empty">Transfers need at least two locations.${isAdmin() ? ` Add them under <a href="#/shop/locations">Locations</a>.` : ""}</div>`; return; }
+  $("#shopBody").innerHTML = `<div class="bar"><h2>New transfer</h2><span class="grow"></span><a class="btn" href="#/shop/transfers">Back to transfers</a></div>
+    <div class="card"><div class="grid3"><label>From<select id="trFrom">${locOptions(T.from)}</select></label><label>To<select id="trTo">${locOptions(T.to)}</select></label>
+      <label>Notes (driver, vehicle…)<input id="trNotes" value="${esc(T.notes)}" autocomplete="off"></label></div></div>
+    <div class="card scancard"><div class="scanwrap"><input id="trScan" class="scan" type="search" autocomplete="off" placeholder="Scan or search the items to send…"><div id="trSugg" class="sugg" hidden></div></div>
+      ${T.lines.length ? `<table class="rows cart" style="margin-top:10px"><thead><tr><th>Item</th><th class="r">At ${esc(locName(T.from))}</th><th class="r">Send</th><th>Serial no</th><th></th></tr></thead><tbody>
+        ${T.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}, gun = controlOf(it) === "Firearm";
+          return `<tr><td><b>${esc(it.Title || l.desc)}</b> ${tagFor(it)}<div class="small muted mono">${esc(it.Barcode || "")}</div></td><td class="r">${onHand(it, T.from)}</td>
+          <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-tq="${i}" ${gun ? "disabled" : ""}></td>
+          <td>${gun ? `<input data-ts="${i}" value="${esc(l.serial || "")}" placeholder="required" autocomplete="off">` : ""}</td><td><button class="btn sm danger" type="button" data-tdel="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>
+        <div class="bar" style="margin-top:12px"><span class="grow"></span><button class="btn" type="button" id="trClear">Clear</button>
+          <button class="btn primary" type="button" id="trSend">Send ${T.lines.reduce((a, l) => a + l.qty, 0)} unit(s) to ${esc(locName(T.to))}</button></div>`
+      : `<p class="small muted" style="margin:8px 0 0">Scan each item being sent; scanning again adds one more. Firearms go one line each, with the serial number.</p>`}</div>`;
+  $("#trFrom").onchange = e => { T.from = e.target.value; pageTransfer(); };
+  $("#trTo").onchange = e => { T.to = e.target.value; pageTransfer(); };
+  $("#trNotes").oninput = e => { T.notes = e.target.value; };
+  wireItemSearch($("#trScan"), $("#trSugg"), it => {
+    if (isService(it)) return toast(`${it.Title} is a service - it has no stock`);
+    const gun = controlOf(it) === "Firearm", l = !gun && T.lines.find(x => x.item === it.ClientRef);
+    if (l) l.qty++; else T.lines.push({ item: it.ClientRef, barcode: it.Barcode, desc: it.Title, qty: 1, serial: "" });
+    pageTransfer();
+    if (gun) { const ins = $$("[data-ts]"); ins[ins.length - 1]?.focus(); } else $("#trScan").focus();
+  }, T.from);
+  $$("[data-tq]").forEach(i => i.onchange = () => { T.lines[+i.dataset.tq].qty = Math.max(1, Math.round(shNum(i.value))); pageTransfer(); });
+  $$("[data-ts]").forEach(i => i.oninput = () => { T.lines[+i.dataset.ts].serial = i.value; });
+  $$("[data-tdel]").forEach(b => b.onclick = () => { T.lines.splice(+b.dataset.tdel, 1); pageTransfer(); });
+  if ($("#trClear")) $("#trClear").onclick = () => { SHOP.tr = null; pageTransfer(); };
+  if ($("#trSend")) $("#trSend").onclick = async () => {
+    if (T.from === T.to) return toast("From and To are the same location");
+    const noSn = T.lines.filter(l => controlOf(SHOP.byRef.get(l.item) || {}) === "Firearm" && !String(l.serial || "").trim());
+    if (noSn.length) return toast(`Enter the serial number of each firearm (${noSn.length} missing)`);
+    const want = new Map(); for (const l of T.lines) want.set(l.item, (want.get(l.item) || 0) + l.qty);
+    const over = [...want].filter(([r, q]) => q > onHand(SHOP.byRef.get(r), T.from)).map(([r]) => SHOP.byRef.get(r)?.Title);
+    if (over.length && !await ask(`The records show less at ${locName(T.from)} than you're sending for: ${over.slice(0, 5).join(", ")}${over.length > 5 ? " …" : ""}. Send anyway?`, { title: "More than on record", yes: "Send anyway" })) return;
+    const ref = newRef(), no = nextDocNumber(SHOP.docs, "Transfer", today(), "TR-");
+    const lines = T.lines.map(l => ({ item: l.item, barcode: l.barcode, desc: l.desc, qty: l.qty, ...(String(l.serial || "").trim() ? { serial: String(l.serial).trim() } : {}) }));
+    await saveDoc(ref, { Title: no, Kind: "Transfer", DocDate: today(), DocStatus: "In transit", FromLoc: T.from, ToLoc: T.to, LocRef: T.from, CustomerName: `${locName(T.from)} → ${locName(T.to)}`,
+      Lines: JSON.stringify(lines), Notes: T.notes, Total: 0, GST: 0, PreparedBy: me(), ClientRef: ref }, `Transfer ${no} sent`);
+    await postMoves(lines.map(l => ({ it: SHOP.byRef.get(l.item), qty: -l.qty, loc: T.from, type: "Transfer out", serial: l.serial || "" })), no);
+    SHOP.tr = null; toast(`Transfer ${no} sent - in transit to ${locName(T.to)}`);
+    location.hash = "#/shop/transfer/" + encodeURIComponent(ref);
+    setTimeout(() => { const d = SHOP.docs.find(x => x.ClientRef === ref); if (d) printDoc(transferDocket(d)); }, 300);
+  };
+}
+/* The printed docket: travels with the stock and is signed at both ends */
+function transferDocket(d) {
+  const lines = docLines(d), from = locOf(d.FromLoc) || {}, to = locOf(d.ToLoc) || {}, got = lines.some(l => l.recv != null);
+  const adr = l => [l.Title, ...String(l.Address || "").split(/\r?\n/), l.Phone ? "Phone " + l.Phone : ""].filter(Boolean).map(esc).join("<br>");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Transfer ${esc(d.Title)}</title><style>${DOC_CSS} .two td{vertical-align:top;width:50%;padding:6px 8px;border:1px solid #777} .sigs{display:flex;gap:30px;margin-top:40px}.sigs div{flex:1;border-top:1px solid #000;padding-top:4px}</style></head><body>
+    <div class="lh"><div><div class="nm">${esc(SHOP_CFG.NAME)}</div>${SHOP_CFG.LEGAL ? `<div class="legal">${esc(SHOP_CFG.LEGAL)}</div>` : ""}</div><div style="text-align:right"><b>STOCK TRANSFER</b><br>No. ${esc(d.Title)}<br>Date ${esc(fmtDate(d.DocDate))}</div></div>
+    <div class="addr"></div>
+    <table class="two"><tr><td><b>From</b><br>${adr(from)}</td><td><b>To</b><br>${adr(to)}</td></tr></table>
+    ${d.Notes ? `<p>${esc(d.Notes)}</p>` : ""}
+    <table class="ln" style="margin-top:12px"><thead><tr><th style="width:28px"></th><th style="width:120px">Code</th><th>Description</th><th style="width:130px">Serial no</th><th style="width:60px" class="r">Sent</th><th style="width:75px" class="r">Received</th></tr></thead><tbody>
+      ${lines.map((l, i) => `<tr><td>${i + 1}.</td><td>${esc(l.barcode || "")}</td><td>${esc(l.desc)}</td><td>${esc(l.serial || "")}</td><td class="r">${shNum(l.qty)}</td><td class="r">${l.recv != null ? shNum(l.recv) : ""}</td></tr>`).join("")}
+      <tr><td></td><td></td><td><b>Total units</b></td><td></td><td class="r"><b>${trUnits(d)}</b></td><td class="r">${got ? `<b>${lines.reduce((a, l) => a + shNum(l.recv), 0)}</b>` : ""}</td></tr></tbody></table>
+    <div class="sigs"><div>Sent by: ${esc(staffName(d.PreparedBy))}</div><div>Carried by</div><div>Received by${d.ReceivedBy ? ": " + esc(staffName(d.ReceivedBy)) : ""}</div></div></body></html>`;
 }

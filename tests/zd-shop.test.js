@@ -8,9 +8,9 @@ const vm = require("node:vm");
 // zd-shop.js is a browser script; load it into a sandbox and pick out what we test.
 const ctx = vm.createContext({});
 vm.runInContext(fs.readFileSync(__dirname + "/../shared/zd-shop.js", "utf8") +
-  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG, nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD });", ctx);
+  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG, nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap });", ctx);
 const { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan,
-  nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD } = ctx;
+  nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap } = ctx;
 
 test("money is kept in toea and shown as kina", () => {
   assert.equal(toT("1,234.50"), 123450);
@@ -192,4 +192,39 @@ test("till takings go to Xero by day and department, without sales that paid an 
   const rows = xeroRows([], [{ date: "2026-12-06", lines }], ctx.SHOP_CFG);
   assert.equal(rows[0][XERO_HEAD.indexOf("InvoiceNumber")], "POS-20261206");
   assert.equal(rows[0][XERO_HEAD.indexOf("ContactName")], "Cash Sales");
+});
+
+/* ---------------- locations and transfers ---------------- */
+test("stock is kept per location; rows from before locations count at the main shop", () => {
+  const items = [{ ClientRef: "a", OpeningQty: 10, OpeningLoc: "GOR" }, { ClientRef: "b", OpeningQty: 3 }];
+  const moves = [{ ItemRef: "a", Qty: -4, LocRef: "GOR", Title: "Transfer out" }, { ItemRef: "a", Qty: 4, LocRef: "WH1", Title: "Transfer in" }, { ItemRef: "b", Qty: 1 }];
+  const sales = [{ SaleStatus: "Completed", LocRef: "GOR", Lines: JSON.stringify([{ item: "a", qty: 2 }]) }, { SaleStatus: "Completed", Lines: JSON.stringify([{ item: "b", qty: 1 }]) }];
+  const m = stockMap(items, sales, moves, "GOR");
+  assert.equal(m.get("a").get("GOR"), 4); assert.equal(m.get("a").get("WH1"), 4);
+  assert.equal(m.get("b").get("GOR"), 3);                       // no location -> the main shop
+});
+
+test("a transfer in transit is counted until it's received", () => {
+  const docs = [{ Kind: "Transfer", DocStatus: "In transit", Lines: JSON.stringify([{ item: "a", qty: 4 }, { item: "g", qty: 1, serial: "K805021" }]) },
+    { Kind: "Transfer", DocStatus: "Received", Lines: JSON.stringify([{ item: "a", qty: 9, recv: 9 }]) }];
+  const t = inTransitMap(docs);
+  assert.equal(t.get("a"), 4); assert.equal(t.get("g"), 1);
+  assert.equal(nextDocNumber([{ Kind: "Transfer", Title: "TR-20261206-1" }], "Transfer", "2026-12-06", "TR-"), "TR-20261206-2");
+});
+
+test("Xero: each shop's till takings are a separate draft with the shop's tracking option", () => {
+  const sales = [
+    { SaleDate: "2026-12-06", SaleStatus: "Completed", LocRef: "GOR", Lines: JSON.stringify([{ dept: "Ammo", taxed: true, amount: 187 }]) },
+    { SaleDate: "2026-12-06", SaleStatus: "Completed", LocRef: "WAI", Lines: JSON.stringify([{ dept: "Ammo", taxed: true, amount: 99 }]) },
+    { SaleDate: "2026-12-06", SaleStatus: "Completed", Lines: JSON.stringify([{ dept: "Holster", taxed: true, amount: 55 }]) }];   // old sale -> main shop
+  const gor = tillDayLines(sales, "2026-12-06", "GOR", "GOR"), wai = tillDayLines(sales, "2026-12-06", "WAI", "GOR");
+  assert.equal(gor.reduce((a, r) => a + r.amountT, 0), 24200); assert.equal(wai.reduce((a, r) => a + r.amountT, 0), 9900);
+  const cfg = { ...ctx.SHOP_CFG, XERO: { ...ctx.SHOP_CFG.XERO, TRACKING_NAME: "Location" } };
+  const opt = { GOR: "Gordons", WAI: "Waigani" };
+  const rows = xeroRows([{ Kind: "Invoice", Title: "20261206-1", LocRef: "WAI", CustomerName: "X", DocDate: "2026-12-06", Lines: JSON.stringify([{ desc: "Case", qty: 1, price: 330, taxed: true }]) }],
+    [{ date: "2026-12-06", loc: "GOR", code: "GOR", name: "Gordons", lines: gor }, { date: "2026-12-06", loc: "WAI", code: "WAI", name: "Waigani", lines: wai }], cfg, l => opt[l]);
+  const col = h => rows.map(r => r[XERO_HEAD.indexOf(h)]);
+  assert.equal(col("TrackingName1").join(), "Location,Location,Location,Location");
+  assert.equal(col("TrackingOption1").join(), "Waigani,Gordons,Gordons,Waigani");
+  assert.equal(col("InvoiceNumber").join(), "20261206-1,POS-20261206-GOR,POS-20261206-GOR,POS-20261206-WAI");
 });

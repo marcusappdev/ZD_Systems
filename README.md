@@ -198,10 +198,12 @@ until **Save**. The fields and instructions live in the app (`capReadRequest` in
 
 | Tab | Who | What |
 |---|---|---|
+| Locations | Admin | The shops (with tills) and warehouses (stock only). Each shop can have its own address and phone on receipts and documents, a short code, and its Xero tracking option. The first shop in the list is the main one |
 | Till | Admin, Officer | Scan a barcode (or type to search), choose the customer, **Pay** (F9): cash, EFTPOS, bank transfer, cheque, or a split. Change is worked out. Prints an 80mm till slip or an A4 tax invoice |
 | Quotes & invoices | Admin, Officer | Quotations and invoices in ZD's own layout and numbering (20201013-1). A line can be a **package**: one price with included items (pistol + ammunition + holster + case). *Make it an invoice* turns a quotation into a proforma invoice; *Take payment* puts the invoice on the till, where the licence checks, serial numbers and stock work as for any sale, and it then prints as a tax invoice. Terms and bank details are set in the app (kept in SharePoint, not in this public repo) |
 | Items | everyone (Admin edits) | The item list with stock on hand; low stock / none in stock / licence filters; adjust stock |
 | Stock | Admin | Receive a delivery, stock take (print a blind count sheet, type the counts, post the differences), recent movements |
+| Transfers | Admin, Officer | A transfer docket from one location to another: *Send* takes the stock off the sending location (in transit), *Receive* puts what arrived on at the other end, short items are recorded. Firearms go one line each with the serial number. The docket prints for signing at both ends |
 | Sales | everyone (Admin refunds) | Receipts by date: view, reprint 80mm or A4, refund (back on the shelf or not) |
 | Reports | everyone | Takings (by payment, department, staff, till), sales by item (margin for Admin), stock on hand, low stock, **firearms & ammunition sold** |
 | Xero export | Admin | A CSV of draft invoices for Xero with the same columns as PSP HUB: each invoice line, plus each day's till takings as one invoice to *Cash Sales* (POS-date, by department). Sales that paid an invoice are left out of the takings because the invoice itself goes. In Xero: Sales → Invoices → Import, **Tax inclusive**. Exported invoices and days are marked so they're not sent twice. Account code and tax types: `ZD_SHOP.XERO` |
@@ -213,11 +215,12 @@ the firearm's **serial number** and the **Permit to Buy** number. *Ammo* and *Ma
 `shared/zd-config.js`; an item can override its department on its own record. After a firearm sale, **Create licence**
 opens a new licence for the buyer with the firearm, permit and receipt filled in.
 
-**How stock is kept.** Nothing is overwritten: stock on hand = the item's opening quantity + deliveries and
-adjustments (`ZD_StockMoves`) − sales + refunds put back on the shelf (`ZD_Sales`, one row per receipt, with its
-lines). So two tills, or a till that was offline, can never lose each other's sales.
+**How stock is kept.** Nothing is overwritten: stock on hand = the item's opening quantity + deliveries,
+adjustments, stock-take corrections and transfers (`ZD_StockMoves`) − sales + refunds put back on the shelf
+(`ZD_Sales`, one row per receipt, with its lines). Every one of them records its **location**, so stock is known
+per shop and warehouse; a till sells from its own shop. So two tills, or a till that was offline, can never lose each other's sales.
 
-**Each computer is a till** with its own code (T1, T2 …) set under *Till settings*; it starts every receipt number
+**Each computer is a till** with its own code (T1, T2 …) and its shop, set under *Till settings*; it starts every receipt number
 (T1-261206-001). Sales made offline wait on the computer and are sent in order, like everything else.
 
 **Prices** include GST (10%), costs exclude it, as in MYOB. Money is worked in toea, so totals never drift. Only the

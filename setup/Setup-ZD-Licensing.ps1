@@ -5,7 +5,7 @@
 #    1. Creates the site /sites/ZD_POC (private, no Microsoft 365 group)
 #       - skipped if it exists
 #    2. Creates the lists:  ZD_Holders, ZD_Licences, ZD_Firearms (old), ZD_Staff, ZD_Activity, ZD_Codes,
-#       and for the Shop (point of sale): ZD_Items, ZD_Sales, ZD_StockMoves, ZD_Quotes
+#       and for the Shop (point of sale): ZD_Locations, ZD_Items, ZD_Sales, ZD_StockMoves, ZD_Quotes
 #    3. Creates the libraries:  ZD_LicencePhotos, ZD_CardBackgrounds, ZD_Documents
 #    4. Creates the SharePoint group "ZD Licensing Office" with Edit rights
 #       and adds you to it
@@ -155,13 +155,23 @@ Ensure-Field $A "ClientRef" "Text" -Indexed
 Ensure-Field $A "ActivityAt" "Text" -Indexed     # the Reports activity log searches by date
 
 # ---- Shop (point of sale) ----
+# Locations: the shops (with tills) and warehouses (stock only). Every sale, stock movement
+# and document records its location; the first shop in the list is the main one.
+$LO = "${Prefix}Locations"
+Ensure-List $LO "GenericList" "Shop locations - shops and warehouses (ZD Shop point of sale)"
+Set-TitleName $LO "Name"
+foreach ($c in "LocCode","LocType","Phone","XeroOption","Active") { Ensure-Field $LO $c "Text" }
+Ensure-Field $LO "SortOrder" "Number"
+Ensure-Field $LO "Address" "Note"
+Ensure-Field $LO "ClientRef" "Text" -Indexed
+
 # Items: one row per item. Sell includes GST, Cost excludes it (as in MYOB).
 # OpeningQty = stock when the item was loaded; stock on hand is worked out from it,
 # the stock movements and the sales, so nothing is ever overwritten.
 $IT = "${Prefix}Items"
 Ensure-List $IT "GenericList" "Shop items - one row per item (ZD Shop point of sale)"
 Set-TitleName $IT "Description"
-foreach ($c in "Department","Category1","Brand","TypeCode","TaxCode","Control","Service","TrackSerial","Inactive","OpeningDate") { Ensure-Field $IT $c "Text" }
+foreach ($c in "Department","Category1","Brand","TypeCode","TaxCode","Control","Service","TrackSerial","Inactive","OpeningDate","OpeningLoc") { Ensure-Field $IT $c "Text" }
 foreach ($c in "Sell","Cost","MinQty","OpeningQty") { Ensure-Field $IT $c "Number" }
 Ensure-Field $IT "ExtendedDesc" "Note"
 Ensure-Field $IT "Barcode" "Text" -Indexed
@@ -177,13 +187,15 @@ foreach ($c in "Lines","Payments","Notes") { Ensure-Field $SA $c "Note" }
 Ensure-Field $SA "SaleDate" "Text" -Indexed      # the Sales screen and reports search by date
 Ensure-Field $SA "HolderRef" "Text" -Indexed
 Ensure-Field $SA "RefundOf" "Text" -Indexed
+Ensure-Field $SA "LocRef" "Text" -Indexed        # the shop the sale was made in
 Ensure-Field $SA "ClientRef" "Text" -Indexed
 
 # Stock movements: deliveries received, adjustments and stock-take corrections (+ adds, - removes)
 $SM = "${Prefix}StockMoves"
 Ensure-List $SM "GenericList" "Shop stock movements - deliveries, adjustments, stock takes (ZD Shop point of sale)"
 Set-TitleName $SM "Movement"
-foreach ($c in "Barcode","ItemName","MoveDate","MovedBy","Reference") { Ensure-Field $SM $c "Text" }
+foreach ($c in "Barcode","ItemName","MoveDate","MovedBy","Reference","SerialNo") { Ensure-Field $SM $c "Text" }
+Ensure-Field $SM "LocRef" "Text" -Indexed        # the location whose stock changed
 foreach ($c in "Qty","UnitCost") { Ensure-Field $SM $c "Number" }
 Ensure-Field $SM "Reason" "Note"
 Ensure-Field $SM "ItemRef" "Text" -Indexed
@@ -192,10 +204,11 @@ Ensure-Field $SM "ClientRef" "Text" -Indexed
 # Quotations and invoices (Kind = Quote / Invoice), lines as JSON. "TillDay" rows record each
 # day of till takings already exported to Xero.
 $QU = "${Prefix}Quotes"
-Ensure-List $QU "GenericList" "Shop quotations and invoices (ZD Shop point of sale)"
+Ensure-List $QU "GenericList" "Shop quotations, invoices and stock transfers (ZD Shop point of sale)"
 Set-TitleName $QU "Number"
 foreach ($c in "Kind","DueDate","CustomerName","Attn","Phone","Email","LicenceNo","Reference","DocStatus","FromRef","FromNo",
-               "InvoiceRef","InvoiceNo","SaleRef","SaleNo","PaidDate","PreparedBy","XeroExported") { Ensure-Field $QU $c "Text" }
+               "InvoiceRef","InvoiceNo","SaleRef","SaleNo","PaidDate","PreparedBy","XeroExported",
+               "LocRef","FromLoc","ToLoc","ReceivedDate","ReceivedBy") { Ensure-Field $QU $c "Text" }
 foreach ($c in "Total","GST") { Ensure-Field $QU $c "Number" }
 foreach ($c in "Address","Lines","Notes") { Ensure-Field $QU $c "Note" }
 Ensure-Field $QU "DocDate" "Text" -Indexed
