@@ -12,6 +12,9 @@
                  is paid at the till, which takes the items out of stock
      Xero export the invoices and each day's till takings as a CSV that Xero
                  imports as draft invoices (same columns as PSP HUB) (Admin)
+     Goods received  book in a delivery from a supplier: a numbered goods received
+                 note (GRN) with the supplier's invoice no, the location it came
+                 into and firearms' serial numbers; saving it puts the stock on
      Import      load the item list exported from MYOB RetailManager (Admin)
 
    Lists (created by setup/Setup-ZD-Licensing.ps1):
@@ -19,7 +22,7 @@
      ZD_Sales       one row per sale or refund; its lines and payments are
                     kept as JSON on the row, so a sale is saved in one go
      ZD_StockMoves  deliveries, adjustments and stock-take corrections
-     ZD_Quotes      quotations, invoices and stock transfers (Kind), lines as
+     ZD_Quotes      quotations, invoices, stock transfers and goods received notes (Kind), lines as
                     JSON; also a "TillDay" row for each day's takings sent to Xero
      ZD_Locations   the shops and warehouses. Every sale, stock movement and
                     document carries its location (LocRef); stock is worked out
@@ -185,7 +188,7 @@ function importPlan(rows, items) {
 /* =====================================================================
    STATE AND DATA
    ===================================================================== */
-const SHOP = { loaded: false, items: [], sales: [], moves: [], docs: [], locs: [], iloc: "", rloc: "", tq: "", tfilter: "transit", tr: null, edit: null, dq: "", dfilter: "open", xsel: null, xshow: false, at: "", offline: false, missing: [], err: null, cart: null,
+const SHOP = { grn: null, gq: "", gfrom: "", gto: "", loaded: false, items: [], sales: [], moves: [], docs: [], locs: [], iloc: "", rloc: "", tq: "", tfilter: "transit", tr: null, edit: null, dq: "", dfilter: "open", xsel: null, xshow: false, at: "", offline: false, missing: [], err: null, cart: null,
   byBc: new Map(), byRef: new Map(), stock: new Map(), iq: "", idept: "", ifilter: "all", from: "", to: "", sq: "", rep: "takings", rdept: "", recv: null, take: null };
 const shopArr = list => list === LISTS.items ? SHOP.items : list === LISTS.sales ? SHOP.sales : list === LISTS.moves ? SHOP.moves : list === LISTS.quotes ? SHOP.docs : list === LISTS.locations ? SHOP.locs : null;
 const shopClean = r => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_")));
@@ -268,7 +271,7 @@ if (typeof localStorage !== "undefined" && typeof storeKey === "function") {
 /* =====================================================================
    SHOP PAGE + TABS
    ===================================================================== */
-const SHOP_TABS = [["", "Till", () => canEdit()], ["docs", "Quotes & invoices", () => canEdit()], ["items", "Items", () => true], ["stock", "Stock", () => isAdmin()],
+const SHOP_TABS = [["", "Till", () => canEdit()], ["docs", "Quotes & invoices", () => canEdit()], ["items", "Items", () => true], ["grn", "Goods received", () => canEdit()], ["stock", "Stock", () => isAdmin()],
   ["transfers", "Transfers", () => canEdit()], ["sales", "Sales", () => true], ["reports", "Reports", () => true], ["xero", "Xero export", () => isAdmin()],
   ["locations", "Locations", () => isAdmin()], ["import", "Import items", () => isAdmin()],
   ["doc", "", () => canEdit(), "hidden"], ["transfer", "", () => canEdit(), "hidden"]];
@@ -298,7 +301,7 @@ async function pageShop() {
   if ($("#tillSet")) $("#tillSet").onclick = () => tillSetup(false);
   SHOP.enterDoc = true;                                   // the document editor starts from the saved copy
   ({ "": pageTill, docs: pageDocs, doc: pageDoc, items: pageItems, stock: pageStock, transfers: pageTransfers, transfer: pageTransfer, sales: pageSales,
-     reports: pageShopReports, xero: pageXero, locations: pageLocations, import: pageImport })[tab]();
+     reports: pageShopReports, xero: pageXero, locations: pageLocations, import: pageImport, grn: pageGrn })[tab]();
 }
 function tillSetup(first) {
   const t = tillSettings();
@@ -719,25 +722,14 @@ async function postMoves(list, reference = "") {
    ===================================================================== */
 const TAKE_KEY = () => storeKey("zd-stocktake");
 function pageStock() {
-  SHOP.recv ||= { lines: [], ref: "", updCost: true, loc: SHOP.iloc || tillLoc() };
   if (!SHOP.take) { try { SHOP.take = JSON.parse(localStorage.getItem(TAKE_KEY()) || "null"); } catch {} SHOP.take ||= { dept: "", counts: {} }; }
-  const R = SHOP.recv, T = SHOP.take, saveTake = () => localStorage.setItem(TAKE_KEY(), JSON.stringify(T));
-  if (!locOf(R.loc)) R.loc = tillLoc();
+  const T = SHOP.take, saveTake = () => localStorage.setItem(TAKE_KEY(), JSON.stringify(T));
   if (!T.loc || !locOf(T.loc)) T.loc = SHOP.iloc || tillLoc();
   const takeItems = SHOP.items.filter(it => it.Inactive !== "Yes" && !isService(it) && (!T.dept || it.Department === T.dept)).sort((a, b) => String(a.Department).localeCompare(String(b.Department)) || String(a.Title).localeCompare(String(b.Title)));
   const counted = takeItems.filter(it => T.counts[it.ClientRef] !== undefined && T.counts[it.ClientRef] !== "");
   const recent = [...SHOP.moves].sort((a, b) => String(b.MoveDate).localeCompare(String(a.MoveDate))).slice(0, 40);
-  $("#shopBody").innerHTML = `<div class="card scancard"><h3>Receive a delivery</h3>
-      <label style="max-width:320px">Received at<select id="rloc">${locOptions(R.loc)}</select></label>
-      <div class="scanwrap"><input id="rscan" class="scan" type="search" autocomplete="off" placeholder="Scan or search the items received…"><div id="rsugg" class="sugg" hidden></div></div>
-      ${R.lines.length ? `<table class="rows" style="margin-top:10px"><thead><tr><th>Item</th><th class="r">On hand there</th><th class="r">Received</th><th class="r">Cost each excl GST (K)</th><th></th></tr></thead><tbody>
-        ${R.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}; return `<tr><td><b>${esc(it.Title)}</b> <span class="small muted">Code <span class="mono">${esc(it.Barcode)}</span></span></td><td class="r">${onHand(it, R.loc)}</td>
-          <td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-rq="${i}"></td><td class="r"><input type="text" class="money" value="${kina(toT(l.cost))}" data-rc="${i}" inputmode="decimal"></td>
-          <td><button class="btn sm danger" type="button" data-rdel="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>
-        <div class="grid2" style="margin-top:12px"><label>Supplier and invoice / docket no<input type="text" id="rref" value="${esc(R.ref)}" autocomplete="off"></label>
-          <label class="chk" style="margin-top:22px"><input type="checkbox" id="rupd" ${R.updCost ? "checked" : ""}> Update each item's cost to the cost entered here</label></div>
-        <button class="btn primary" type="button" id="rpost">Add ${R.lines.reduce((a, l) => a + l.qty, 0)} to stock</button> <button class="btn" type="button" id="rclear">Clear</button>`
-      : `<p class="small muted" style="margin:8px 0 0">Scan each item in the delivery; scanning again adds one more.</p>`}</div>
+  $("#shopBody").innerHTML = `<div class="card"><h3>Deliveries</h3><p class="small" style="margin:0">Stock that arrives from a supplier is booked in under
+      <a href="#/shop/grn"><b>Goods received</b></a>: one numbered goods received note per delivery, with the supplier's invoice no and the serial numbers of any firearms.</p></div>
     <div class="card"><h3>Stock take</h3>
       <div class="bar"><label style="margin:0;min-width:220px">Location<select id="tloc">${locOptions(T.loc)}</select></label>
         <label style="margin:0;min-width:220px">Department<select id="tdept"><option value="">All departments</option>${depts().map(d => `<option ${d === T.dept ? "selected" : ""}>${esc(d)}</option>`).join("")}</select></label>
@@ -753,30 +745,9 @@ function pageStock() {
       ${recent.map(m => `<tr><td class="nowrap">${esc(whenText(m.MoveDate))}</td><td>${esc(m.Title)}${m._pending ? ` <span class="tag info">waiting</span>` : ""}</td><td>${esc(locName(m.LocRef))}</td><td>${esc(m.ItemName || SHOP.byRef.get(m.ItemRef)?.Title || "")}</td>
         <td class="r">${shNum(m.Qty) > 0 ? "+" : ""}${shNum(m.Qty)}</td><td>${esc(staffName(m.MovedBy))}</td><td>${esc([m.Reference, m.Reason].filter(Boolean).join(" · "))}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">No stock movements yet.</div>`}</div>`;
-  wireItemSearch($("#rscan"), $("#rsugg"), it => {
-    if (isService(it)) return toast(`${it.Title} is a service - it has no stock`);
-    const l = R.lines.find(x => x.item === it.ClientRef); if (l) l.qty++; else R.lines.push({ item: it.ClientRef, qty: 1, cost: shNum(it.Cost) });
-    pageStock(); $("#rscan").focus();
-  }, R.loc);
-  $("#rloc").onchange = e => { R.loc = e.target.value; pageStock(); };
   $("#tloc").onchange = async e => {
     if (Object.keys(T.counts).length && !await ask("Counts typed for this location haven't been posted. Clear them and count another location?", { yes: "Clear and switch", danger: true })) { e.target.value = T.loc; return; }
     T.loc = e.target.value; T.counts = {}; saveTake(); pageStock();
-  };
-  $$("[data-rq]").forEach(i => i.onchange = () => { R.lines[+i.dataset.rq].qty = Math.max(1, Math.round(shNum(i.value))); pageStock(); });
-  $$("[data-rc]").forEach(i => i.onchange = () => { R.lines[+i.dataset.rc].cost = toT(i.value) / 100; });
-  $$("[data-rdel]").forEach(b => b.onclick = () => { R.lines.splice(+b.dataset.rdel, 1); pageStock(); });
-  if ($("#rref")) { $("#rref").oninput = e => R.ref = e.target.value; $("#rupd").onchange = e => R.updCost = e.target.checked; }
-  if ($("#rclear")) $("#rclear").onclick = () => { SHOP.recv = null; pageStock(); };
-  if ($("#rpost")) $("#rpost").onclick = async () => {
-    if (!R.ref.trim() && !await ask("No supplier or invoice number entered. Add the stock anyway?", { yes: "Add anyway" })) return;
-    await postMoves(R.lines.map(l => ({ it: SHOP.byRef.get(l.item), qty: l.qty, loc: R.loc, type: "Receive", cost: l.cost })), R.ref.trim());
-    if (R.updCost) for (const l of R.lines) {
-      const it = SHOP.byRef.get(l.item); if (!it || toT(it.Cost) === toT(l.cost)) continue;
-      const fields = { Cost: l.cost }; shopMerge(LISTS.items, it.ClientRef, fields);
-      await enqueue({ kind: "upsert", list: LISTS.items, ref: it.ClientRef, label: `Item cost · ${it.Title}`, fields });
-    }
-    toast(`${R.lines.reduce((a, l) => a + l.qty, 0)} added to stock at ${locName(R.loc)}`); SHOP.recv = null; pageStock();
   };
   $("#tdept").onchange = e => { T.dept = e.target.value; saveTake(); pageStock(); };
   $$("[data-tc]").forEach(i => i.oninput = () => {
@@ -1573,4 +1544,168 @@ function transferDocket(d) {
       ${lines.map((l, i) => `<tr><td>${i + 1}.</td><td>${esc(l.barcode || "")}</td><td>${esc(l.desc)}</td><td>${esc(l.serial || "")}</td><td class="r">${shNum(l.qty)}</td><td class="r">${l.recv != null ? shNum(l.recv) : ""}</td></tr>`).join("")}
       <tr><td></td><td></td><td><b>Total units</b></td><td></td><td class="r"><b>${trUnits(d)}</b></td><td class="r">${got ? `<b>${lines.reduce((a, l) => a + shNum(l.recv), 0)}</b>` : ""}</td></tr></tbody></table>
     <div class="sigs"><div>Sent by: ${esc(staffName(d.PreparedBy))}</div><div>Carried by</div><div>Received by${d.ReceivedBy ? ": " + esc(staffName(d.ReceivedBy)) : ""}</div></div></body></html>`;
+}
+
+/* =====================================================================
+   GOODS RECEIVED - one numbered note (GRN) per delivery from a supplier
+   Saving it puts the stock on at the location it arrived at ("Receive"
+   movements, with the GRN number as their reference). Firearms are one
+   line each, with the serial number. Costs are seen and set by Admin.
+   Kept in ZD_Quotes with Kind "GRN": CustomerName = supplier,
+   Reference = supplier's invoice / docket no, LocRef = received at,
+   Total = cost excl GST.
+   ===================================================================== */
+const GRN_KEY = () => storeKey("zd-grn-draft");
+function grnDraft() {
+  if (!SHOP.grn) { try { SHOP.grn = JSON.parse(localStorage.getItem(GRN_KEY()) || "null"); } catch {}
+    SHOP.grn ||= { loc: SHOP.iloc || tillLoc(), date: today(), supplier: "", invNo: "", notes: "", updCost: true, lines: [] }; }
+  return SHOP.grn;
+}
+const saveGrnDraft = () => { try { localStorage.setItem(GRN_KEY(), JSON.stringify(SHOP.grn)); } catch {} };
+const grnLinesCostT = lines => lines.reduce((a, l) => a + Math.round(toT(l.cost) * shNum(l.qty)), 0);
+const grnUnits = lines => lines.reduce((a, l) => a + shNum(l.qty), 0);
+const grnSuppliers = () => [...new Set(SHOP.docs.filter(d => d.Kind === "GRN").map(d => String(d.CustomerName || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+const GRN_TAG = { Received: "ok", Cancelled: "" };
+function pageGrn() { if (S.sub === "new") return newGrn(); if (S.sub) return viewGrn(S.sub); listGrn(); }
+
+function listGrn() {
+  const admin = isAdmin();
+  if (!SHOP.gfrom) { SHOP.gfrom = addDays(today(), -30); SHOP.gto = today(); }
+  const q = SHOP.gq.trim().toLowerCase();
+  const rows = SHOP.docs.filter(d => d.Kind === "GRN" && d.DocDate >= SHOP.gfrom && d.DocDate <= SHOP.gto && atLoc(d, SHOP.iloc)
+      && (!q || [d.Title, d.CustomerName, d.Reference, d.Lines, d.Notes].some(v => String(v || "").toLowerCase().includes(q))))
+    .sort((a, b) => String(b.DocDate).localeCompare(String(a.DocDate)) || String(b.Title).localeCompare(String(a.Title), undefined, { numeric: true }));
+  const draft = SHOP.grn || (() => { try { return JSON.parse(localStorage.getItem(GRN_KEY()) || "null"); } catch { return null; } })();
+  $("#shopBody").innerHTML = `<div class="bar"><label style="margin:0">From<input type="date" id="gf" value="${esc(SHOP.gfrom)}"></label><label style="margin:0">To<input type="date" id="gt" value="${esc(SHOP.gto)}"></label>
+      <select id="gl" style="max-width:200px;align-self:flex-end">${locOptions(SHOP.iloc, { all: "All locations" })}</select>
+      <input type="search" id="gq" placeholder="GRN no, supplier, invoice no, item, serial…" value="${esc(SHOP.gq)}" style="max-width:300px;align-self:flex-end"><span class="grow"></span>
+      <button class="btn" type="button" id="gCsv">Download CSV</button><a class="btn primary" href="#/shop/grn/new">${draft?.lines?.length ? "Continue booking in" : "+ Book in a delivery"}</a></div>
+    <div class="card rowlist">${rows.length ? `<table class="rows"><thead><tr><th>GRN no</th><th>Received</th><th>Supplier</th><th>Supplier invoice</th><th>Received at</th><th class="r">Units</th>${admin ? `<th class="r">Cost excl GST</th>` : ""}<th>By</th><th></th></tr></thead><tbody>
+      ${rows.map(d => { const ls = docLines(d); return `<tr class="go" data-g="${esc(d.ClientRef)}"><td class="mono"><b>${esc(d.Title)}</b></td><td>${esc(fmtDate(d.DocDate))}</td><td>${esc(d.CustomerName)}</td>
+        <td>${esc(d.Reference || "")}</td><td>${esc(locName(d.LocRef))}</td><td class="r">${grnUnits(ls)}</td>${admin ? `<td class="r">${K(toT(d.Total))}</td>` : ""}<td>${esc(staffName(d.ReceivedBy || d.PreparedBy))}</td>
+        <td>${d.DocStatus === "Cancelled" ? `<span class="tag">cancelled</span>` : ""}${d._pending ? ` <span class="tag info">waiting to send</span>` : ""}</td></tr>`; }).join("")}</tbody></table>`
+      : `<div class="empty">${SHOP.docs.some(d => d.Kind === "GRN") ? "No goods received in these dates." : "No deliveries booked in yet."}</div>`}</div>`;
+  $("#gf").onchange = e => { SHOP.gfrom = e.target.value || SHOP.gfrom; listGrn(); };
+  $("#gt").onchange = e => { SHOP.gto = e.target.value || SHOP.gto; listGrn(); };
+  $("#gl").onchange = e => { SHOP.iloc = e.target.value; listGrn(); };
+  $("#gq").oninput = e => { SHOP.gq = e.target.value; const pos = e.target.selectionStart; listGrn(); const n = $("#gq"); n.focus(); n.setSelectionRange(pos, pos); };
+  $$("tr[data-g]").forEach(tr => tr.onclick = () => location.hash = "#/shop/grn/" + encodeURIComponent(tr.dataset.g));
+  $("#gCsv").onclick = () => downloadCsv(`Goods received ${SHOP.gfrom} to ${SHOP.gto}.csv`,
+    ["GRN no", "Date received", "Received at", "Supplier", "Supplier invoice", "Status", "Code", "Item", "Serial no", "Qty", ...(admin ? ["Cost each excl GST", "Amount excl GST"] : []), "Received by"],
+    rows.flatMap(d => docLines(d).map(l => [d.Title, d.DocDate, locName(d.LocRef), d.CustomerName, d.Reference || "", d.DocStatus, l.barcode || "", l.desc, l.serial || "", shNum(l.qty),
+      ...(admin ? [kina(toT(l.cost)), kina(Math.round(toT(l.cost) * shNum(l.qty)))] : []), staffName(d.ReceivedBy || d.PreparedBy)])));
+}
+
+function newGrn() {
+  const G = grnDraft(), admin = isAdmin();
+  if (!locOf(G.loc)) G.loc = defLoc();
+  if (!locsActive().length) { $("#shopBody").innerHTML = `<div class="card empty">Add the shop's locations first${admin ? ` (<a href="#/shop/locations">Locations</a>)` : ""}.</div>`; return; }
+  const nextNo = nextDocNumber(SHOP.docs, "GRN", G.date || today(), "GRN-");
+  $("#shopBody").innerHTML = `<div class="bar"><h2>Book in a delivery</h2><span class="muted">will be ${esc(nextNo)}</span><span class="grow"></span><a class="btn" href="#/shop/grn">Back to goods received</a></div>
+    <div class="card"><div class="grid2"><label>Supplier *<input type="text" id="gSup" list="gSupList" value="${esc(G.supplier)}" autocomplete="off" placeholder="e.g. Outdoor Outfitters"></label>
+        <label>Supplier's invoice / delivery docket no<input type="text" id="gInv" value="${esc(G.invNo)}" autocomplete="off"></label></div>
+      <datalist id="gSupList">${grnSuppliers().map(x => `<option value="${esc(x)}">`).join("")}</datalist>
+      <div class="grid3"><label>Received at<select id="gLoc">${locOptions(G.loc)}</select></label><label>Date received<input type="date" id="gDate" value="${esc(G.date)}" max="${today()}"></label>
+        <label>Notes<input type="text" id="gNotes" value="${esc(G.notes)}" autocomplete="off" placeholder="e.g. 2 cartons, 1 damaged"></label></div></div>
+    <div class="card scancard"><div class="bar" style="margin:0 0 8px"><h3 style="margin:0">Items received</h3><span class="grow"></span>${admin ? `<button class="btn sm" type="button" id="gNewItem">+ New item (not in the list yet)</button>` : ""}</div>
+      <div class="scanwrap"><input id="gScan" class="scan" type="search" autocomplete="off" placeholder="Scan or search each item received…"><div id="gSugg" class="sugg" hidden></div></div>
+      ${G.lines.length ? `<table class="rows cart" style="margin-top:10px"><thead><tr><th>Item</th><th class="r">On hand at ${esc(locName(G.loc))}</th><th class="r">Received</th>${admin ? `<th class="r">Cost each excl GST (K)</th><th class="r">Amount</th>` : ""}<th>Serial no</th><th></th></tr></thead><tbody>
+        ${G.lines.map((l, i) => { const it = SHOP.byRef.get(l.item) || {}, gun = controlOf(it) === "Firearm";
+          return `<tr><td><b>${esc(it.Title || l.desc)}</b> ${tagFor(it)}<div class="small muted">Code <span class="mono">${esc(it.Barcode || l.barcode || "")}</span></div></td><td class="r">${onHand(it, G.loc)}</td>
+          <td class="r">${gun ? `<span class="fixedqty">1</span>` : `<input class="qty" type="number" min="1" step="1" value="${shNum(l.qty)}" data-gq="${i}">`}</td>
+          ${admin ? `<td class="r"><input type="text" class="money" value="${kina(toT(l.cost))}" data-gc="${i}" inputmode="decimal"></td><td class="r" data-ga="${i}">${K(Math.round(toT(l.cost) * shNum(l.qty)))}</td>` : ""}
+          <td>${gun ? `<input type="text" data-gs="${i}" value="${esc(l.serial || "")}" placeholder="required" autocomplete="off">` : ""}</td>
+          <td><button class="btn sm danger" type="button" data-gd="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>
+        <div class="bar" style="margin-top:12px"><span><b>${grnUnits(G.lines)}</b> unit(s)${admin ? ` · cost excl GST <b id="gTot">${K(grnLinesCostT(G.lines))}</b>` : ""}</span><span class="grow"></span>
+          ${admin ? `<label class="chk" style="margin:0"><input type="checkbox" id="gUpd" ${G.updCost ? "checked" : ""}> Update each item's cost to the cost here</label>` : ""}
+          <button class="btn" type="button" id="gClear">Clear</button><button class="btn primary" type="button" id="gSave">Save and add ${grnUnits(G.lines)} to stock at ${esc(locName(G.loc))}</button></div>`
+      : `<p class="small muted" style="margin:8px 0 0">Scan each item off the delivery; scanning again adds one more. Firearms go one line each, with the serial number. What's typed here is kept on this computer until it's saved.</p>`}</div>`;
+  const keep = () => saveGrnDraft();
+  $("#gSup").oninput = e => { G.supplier = e.target.value; keep(); };
+  $("#gInv").oninput = e => { G.invNo = e.target.value; keep(); };
+  $("#gNotes").oninput = e => { G.notes = e.target.value; keep(); };
+  $("#gDate").onchange = e => { G.date = e.target.value || today(); keep(); newGrn(); };
+  $("#gLoc").onchange = e => { G.loc = e.target.value; keep(); newGrn(); };
+  if ($("#gNewItem")) $("#gNewItem").onclick = () => itemDialog(null);
+  wireItemSearch($("#gScan"), $("#gSugg"), it => {
+    if (isService(it)) return toast(`${it.Title} is a service - it has no stock`);
+    const gun = controlOf(it) === "Firearm", l = !gun && G.lines.find(x => x.item === it.ClientRef);
+    if (l) l.qty++; else G.lines.push({ item: it.ClientRef, barcode: it.Barcode, desc: it.Title, qty: 1, cost: shNum(it.Cost), serial: "" });
+    keep(); newGrn();
+    if (gun) { const ins = $$("[data-gs]"); ins[ins.length - 1]?.focus(); } else $("#gScan").focus();
+  }, G.loc);
+  $$("[data-gq]").forEach(i => i.onchange = () => { G.lines[+i.dataset.gq].qty = Math.max(1, Math.round(shNum(i.value))); keep(); newGrn(); });
+  $$("[data-gc]").forEach(i => i.oninput = () => {
+    const l = G.lines[+i.dataset.gc]; l.cost = Math.max(0, toT(i.value)) / 100; keep();
+    $(`[data-ga="${i.dataset.gc}"]`).textContent = K(Math.round(toT(l.cost) * shNum(l.qty))); if ($("#gTot")) $("#gTot").textContent = K(grnLinesCostT(G.lines));
+  });
+  $$("[data-gs]").forEach(i => i.oninput = () => { G.lines[+i.dataset.gs].serial = i.value; keep(); });
+  $$("[data-gd]").forEach(b => b.onclick = () => { G.lines.splice(+b.dataset.gd, 1); keep(); newGrn(); });
+  if ($("#gUpd")) $("#gUpd").onchange = e => { G.updCost = e.target.checked; keep(); };
+  if ($("#gClear")) $("#gClear").onclick = async () => { if (await ask("Clear this delivery? Nothing has been saved yet.", { yes: "Clear", danger: true })) { SHOP.grn = null; localStorage.removeItem(GRN_KEY()); newGrn(); } };
+  if ($("#gSave")) $("#gSave").onclick = () => saveGrn();
+}
+async function saveGrn() {
+  const G = grnDraft(), admin = isAdmin(), sup = String(G.supplier || "").trim(), inv = String(G.invNo || "").trim();
+  if (!sup) { toast("Enter the supplier"); $("#gSup")?.focus(); return; }
+  if (!G.lines.length) return toast("Scan the items received first");
+  const noSn = G.lines.filter(l => controlOf(SHOP.byRef.get(l.item) || {}) === "Firearm" && !String(l.serial || "").trim());
+  if (noSn.length) return toast(`Enter the serial number of each firearm (${noSn.length} missing)`);
+  const sns = G.lines.map(l => String(l.serial || "").trim().toUpperCase().replace(/[\s\-./]+/g, "")).filter(Boolean);
+  if (new Set(sns).size !== sns.length) return toast("A serial number is entered twice");
+  const dup = inv && SHOP.docs.find(d => d.Kind === "GRN" && d.DocStatus !== "Cancelled" && String(d.CustomerName || "").trim().toLowerCase() === sup.toLowerCase() && String(d.Reference || "").trim().toLowerCase() === inv.toLowerCase());
+  if (dup && !await ask(`${sup} invoice ${inv} was already booked in on ${dup.Title} (${fmtDate(dup.DocDate)}). Book it in again?`, { title: "Already received?", yes: "Book in again", danger: true })) return;
+  if (!inv && !await ask("No supplier invoice or docket number. Save anyway?", { yes: "Save anyway" })) return;
+  const ref = newRef(), date = G.date || today(), no = nextDocNumber(SHOP.docs, "GRN", date, "GRN-");
+  const lines = G.lines.map(l => ({ item: l.item, barcode: l.barcode, desc: l.desc, qty: shNum(l.qty), cost: Math.round(toT(l.cost)) / 100, ...(String(l.serial || "").trim() ? { serial: String(l.serial).trim() } : {}) }));
+  await saveDoc(ref, { Title: no, Kind: "GRN", DocDate: date, DocStatus: "Received", LocRef: G.loc, CustomerName: sup, Reference: inv, Notes: G.notes || "", Lines: JSON.stringify(lines),
+    Total: grnLinesCostT(lines) / 100, GST: 0, PreparedBy: me(), ReceivedBy: me(), ReceivedDate: today(), ClientRef: ref }, `Goods received ${no} · ${sup}`);
+  await postMoves(lines.map(l => ({ it: SHOP.byRef.get(l.item), qty: l.qty, loc: G.loc, type: "Receive", cost: l.cost, serial: l.serial || "" })).filter(m => m.it), `${no} · ${sup}${inv ? " inv " + inv : ""}`);
+  if (admin && G.updCost) for (const l of lines) {
+    const it = SHOP.byRef.get(l.item); if (!it || toT(it.Cost) === toT(l.cost)) continue;
+    const fields = { Cost: l.cost }; shopMerge(LISTS.items, it.ClientRef, fields);
+    await enqueue({ kind: "upsert", list: LISTS.items, ref: it.ClientRef, label: `Item cost · ${it.Title}`, fields });
+  }
+  shopIndex(); SHOP.grn = null; localStorage.removeItem(GRN_KEY());
+  toast(`${no} saved - ${grnUnits(lines)} unit(s) added to stock at ${locName(G.loc)}`);
+  location.hash = "#/shop/grn/" + encodeURIComponent(ref);
+}
+function viewGrn(ref) {
+  const d = SHOP.docs.find(x => x.ClientRef === ref && x.Kind === "GRN"), admin = isAdmin();
+  if (!d) { $("#shopBody").innerHTML = `<div class="card empty">That goods received note isn't here. <a href="#/shop/grn">Back to goods received</a></div>`; return; }
+  const ls = docLines(d);
+  $("#shopBody").innerHTML = `<div class="bar"><h2>Goods received ${esc(d.Title)}</h2><span class="tag ${GRN_TAG[d.DocStatus] || ""}">${esc(d.DocStatus)}</span><span class="grow"></span>
+      <a class="btn" href="#/shop/grn">Back</a><button class="btn" type="button" id="gPrint">Print</button>${admin && d.DocStatus === "Received" ? `<button class="btn danger" type="button" id="gCancel">Cancel GRN</button>` : ""}</div>
+    <div class="card"><div class="grid3"><div><div class="subhead">Supplier</div><b>${esc(d.CustomerName)}</b>${d.Reference ? `<div>Invoice / docket <b>${esc(d.Reference)}</b></div>` : ""}</div>
+      <div><div class="subhead">Received at</div><b>${esc(locName(d.LocRef))}</b><div class="small muted">${esc(fmtDate(d.DocDate))} · booked in by ${esc(staffName(d.ReceivedBy || d.PreparedBy))}</div></div>
+      <div>${d.Notes ? `<div class="subhead">Notes</div>${esc(d.Notes)}` : ""}</div></div></div>
+    <div class="card rowlist"><table class="rows"><thead><tr><th>Code</th><th>Item</th><th>Serial no</th><th class="r">Qty</th>${admin ? `<th class="r">Cost each excl GST</th><th class="r">Amount</th>` : ""}</tr></thead><tbody>
+      ${ls.map(l => `<tr><td class="mono">${esc(l.barcode || "")}</td><td>${esc(l.desc)}</td><td class="mono">${esc(l.serial || "")}</td><td class="r">${shNum(l.qty)}</td>
+        ${admin ? `<td class="r">${K(toT(l.cost))}</td><td class="r">${K(Math.round(toT(l.cost) * shNum(l.qty)))}</td>` : ""}</tr>`).join("")}
+      <tr><td></td><td><b>Total</b></td><td></td><td class="r"><b>${grnUnits(ls)}</b></td>${admin ? `<td></td><td class="r"><b>${K(toT(d.Total))}</b></td>` : ""}</tr></tbody></table></div>`;
+  $("#gPrint").onclick = () => printDoc(grnDocument(d, admin));
+  if ($("#gCancel")) $("#gCancel").onclick = async () => {
+    if (!await ask(`Cancel ${d.Title}? The ${grnUnits(ls)} unit(s) come off the stock at ${locName(d.LocRef)} again. Use this only for a delivery booked in by mistake.`, { title: "Cancel goods received", yes: "Cancel GRN", no: "Back", danger: true })) return;
+    await postMoves(ls.filter(l => SHOP.byRef.has(l.item)).map(l => ({ it: SHOP.byRef.get(l.item), qty: -shNum(l.qty), loc: d.LocRef, type: "Receive cancelled", cost: l.cost, serial: l.serial || "" })), d.Title);
+    await saveDoc(d.ClientRef, { DocStatus: "Cancelled" }, `Goods received ${d.Title} cancelled`);
+    toast(`${d.Title} cancelled`); pageShop();
+  };
+}
+/* The printed goods received note: signed by whoever received and checked the delivery. Costs only on an Admin's print. */
+function grnDocument(d, withCost) {
+  const ls = docLines(d), lo = locOf(d.LocRef) || {};
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(d.Title)}</title><style>${DOC_CSS} .two td{vertical-align:top;width:50%;padding:6px 8px;border:1px solid #777} .sigs{display:flex;gap:30px;margin-top:40px}.sigs div{flex:1;border-top:1px solid #000;padding-top:4px}</style></head><body>
+    <div class="lh"><div><div class="nm">${esc(SHOP_CFG.NAME)}</div>${SHOP_CFG.LEGAL ? `<div class="legal">${esc(SHOP_CFG.LEGAL)}</div>` : ""}</div>
+      <div style="text-align:right"><b>GOODS RECEIVED NOTE</b><br>No. ${esc(d.Title)}<br>Date received ${esc(fmtDate(d.DocDate))}${d.DocStatus === "Cancelled" ? "<br><b>CANCELLED</b>" : ""}</div></div>
+    <div class="addr"></div>
+    <table class="two"><tr><td><b>Supplier</b><br>${esc(d.CustomerName)}${d.Reference ? `<br>Invoice / docket no ${esc(d.Reference)}` : ""}</td>
+      <td><b>Received at</b><br>${[lo.Title, ...String(lo.Address || "").split(/\r?\n/)].filter(Boolean).map(esc).join("<br>")}</td></tr></table>
+    ${d.Notes ? `<p>${esc(d.Notes)}</p>` : ""}
+    <table class="ln" style="margin-top:12px"><thead><tr><th style="width:28px"></th><th style="width:120px">Code</th><th>Description</th><th style="width:130px">Serial no</th><th style="width:55px" class="r">Qty</th>
+      ${withCost ? `<th style="width:95px" class="r">Cost each</th><th style="width:105px" class="r">Amount</th>` : ""}</tr></thead><tbody>
+      ${ls.map((l, i) => `<tr><td>${i + 1}.</td><td>${esc(l.barcode || "")}</td><td>${esc(l.desc)}</td><td>${esc(l.serial || "")}</td><td class="r">${shNum(l.qty)}</td>
+        ${withCost ? `<td class="r">${kina(toT(l.cost))}</td><td class="r">${kina(Math.round(toT(l.cost) * shNum(l.qty)))}</td>` : ""}</tr>`).join("")}
+      <tr><td></td><td></td><td><b>Total units</b></td><td></td><td class="r"><b>${grnUnits(ls)}</b></td>${withCost ? `<td></td><td class="r"><b>${kina(toT(d.Total))}</b></td>` : ""}</tr></tbody></table>
+    ${withCost ? `<div class="ft">Costs exclude GST.</div>` : ""}
+    <div class="sigs"><div>Received by: ${esc(staffName(d.ReceivedBy || d.PreparedBy))}</div><div>Checked by</div><div>Date</div></div></body></html>`;
 }
