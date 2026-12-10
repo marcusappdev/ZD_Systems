@@ -8,9 +8,9 @@ const vm = require("node:vm");
 // zd-shop.js is a browser script; load it into a sandbox and pick out what we test.
 const ctx = vm.createContext({});
 vm.runInContext(fs.readFileSync(__dirname + "/../shared/zd-shop.js", "utf8") +
-  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG, nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap });", ctx);
+  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG, nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap, grnLinesCostT, grnUnits });", ctx);
 const { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan,
-  nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap } = ctx;
+  nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap, grnLinesCostT, grnUnits } = ctx;
 
 test("money is kept in toea and shown as kina", () => {
   assert.equal(toT("1,234.50"), 123450);
@@ -227,4 +227,15 @@ test("Xero: each shop's till takings are a separate draft with the shop's tracki
   assert.equal(col("TrackingName1").join(), "Location,Location,Location,Location");
   assert.equal(col("TrackingOption1").join(), "Waigani,Gordons,Gordons,Waigani");
   assert.equal(col("InvoiceNumber").join(), "20261206-1,POS-20261206-GOR,POS-20261206-GOR,POS-20261206-WAI");
+});
+
+/* ---------------- goods received ---------------- */
+test("goods received: numbered by day, units and cost add up, stock goes on at the location", () => {
+  const docs = [{ Kind: "GRN", Title: "GRN-20261210-1" }, { Kind: "Transfer", Title: "TR-20261210-4" }];
+  assert.equal(nextDocNumber(docs, "GRN", "2026-12-10", "GRN-"), "GRN-20261210-2");
+  const lines = [{ item: "a", qty: 10, cost: 83 }, { item: "g", qty: 1, cost: 13636.36, serial: "K805021" }];
+  assert.equal(grnUnits(lines), 11); assert.equal(grnLinesCostT(lines), 83000 + 1363636);   // K830 + K13,636.36
+  const m = stockMap([{ ClientRef: "a", OpeningQty: 2, OpeningLoc: "GOR" }, { ClientRef: "g" }], [],
+    [{ ItemRef: "a", Qty: 10, LocRef: "WH1", Title: "Receive" }, { ItemRef: "g", Qty: 1, LocRef: "WH1", Title: "Receive" }, { ItemRef: "g", Qty: -1, LocRef: "WH1", Title: "Receive cancelled" }], "GOR");
+  assert.equal(m.get("a").get("WH1"), 10); assert.equal(m.get("a").get("GOR"), 2); assert.equal(m.get("g").get("WH1") || 0, 0);
 });
