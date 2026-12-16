@@ -239,3 +239,18 @@ test("goods received: numbered by day, units and cost add up, stock goes on at t
     [{ ItemRef: "a", Qty: 10, LocRef: "WH1", Title: "Receive" }, { ItemRef: "g", Qty: 1, LocRef: "WH1", Title: "Receive" }, { ItemRef: "g", Qty: -1, LocRef: "WH1", Title: "Receive cancelled" }], "GOR");
   assert.equal(m.get("a").get("WH1"), 10); assert.equal(m.get("a").get("GOR"), 2); assert.equal(m.get("g").get("WH1") || 0, 0);
 });
+
+/* ---------------- product labels ---------------- */
+test("label barcodes: real retail barcodes print as EAN-13, ZD's own codes as Code 128", () => {
+  const c = vm.createContext({});
+  vm.runInContext(fs.readFileSync(__dirname + "/../shared/zd-card.js", "utf8") + "\n" + fs.readFileSync(__dirname + "/../shared/zd-shop.js", "utf8") + "\n;this.labelBarcode = labelBarcode; this.eanCheck = eanCheck;", c);
+  const flash = c.labelBarcode("6957883800262");                          // BA-10 Flashlight, from ZD's own label
+  assert.equal(flash.kind, "EAN-13"); assert.equal(flash.text, "6 957883 800262"); assert.equal(flash.modules.length, 95);
+  assert.equal(flash.modules.slice(0, 3), "101"); assert.equal(flash.modules.slice(45, 50), "01010");
+  assert.equal(c.labelBarcode("   640420001432").kind, "EAN-13");        // 12-digit UPC (Aguila .22) -> EAN-13 with a leading 0
+  assert.equal(c.labelBarcode("6957883800263").kind, "Code 128");        // wrong check digit: printed as it is
+  const own = c.labelBarcode("12");
+  assert.equal(own.kind, "Code 128"); assert.equal(own.text, "12");
+  assert.equal(c.eanCheck("695788380026"), "2");
+  assert.equal(c.labelBarcode(""), null);
+});
