@@ -15,6 +15,8 @@
      Goods received  book in a delivery from a supplier: a numbered goods received
                  note (GRN) with the supplier's invoice no, the location it came
                  into and firearms' serial numbers; saving it puts the stock on
+     Labels      product barcode labels on plain A4 (2 or 3 across), from
+                 picked items or a goods received note
      Import      load the item list exported from MYOB RetailManager (Admin)
 
    Lists (created by setup/Setup-ZD-Licensing.ps1):
@@ -271,7 +273,7 @@ if (typeof localStorage !== "undefined" && typeof storeKey === "function") {
 /* =====================================================================
    SHOP PAGE + TABS
    ===================================================================== */
-const SHOP_TABS = [["", "Till", () => canEdit()], ["docs", "Quotes & invoices", () => canEdit()], ["items", "Items", () => true], ["grn", "Goods received", () => canEdit()], ["stock", "Stock", () => isAdmin()],
+const SHOP_TABS = [["", "Till", () => canEdit()], ["docs", "Quotes & invoices", () => canEdit()], ["items", "Items", () => true], ["labels", "Labels", () => canEdit()], ["grn", "Goods received", () => canEdit()], ["stock", "Stock", () => isAdmin()],
   ["transfers", "Transfers", () => canEdit()], ["sales", "Sales", () => true], ["reports", "Reports", () => true], ["xero", "Xero export", () => isAdmin()],
   ["locations", "Locations", () => isAdmin()], ["import", "Import items", () => isAdmin()],
   ["doc", "", () => canEdit(), "hidden"], ["transfer", "", () => canEdit(), "hidden"]];
@@ -301,7 +303,7 @@ async function pageShop() {
   if ($("#tillSet")) $("#tillSet").onclick = () => tillSetup(false);
   SHOP.enterDoc = true;                                   // the document editor starts from the saved copy
   ({ "": pageTill, docs: pageDocs, doc: pageDoc, items: pageItems, stock: pageStock, transfers: pageTransfers, transfer: pageTransfer, sales: pageSales,
-     reports: pageShopReports, xero: pageXero, locations: pageLocations, import: pageImport, grn: pageGrn })[tab]();
+     reports: pageShopReports, xero: pageXero, locations: pageLocations, import: pageImport, grn: pageGrn, labels: pageLabels })[tab]();
 }
 function tillSetup(first) {
   const t = tillSettings();
@@ -655,7 +657,7 @@ function itemDialog(it) {
   const sel = (name, opts, cur) => `<select name="${name}">${opts.map(([v, n]) => `<option value="${esc(v)}" ${String(cur ?? "") === v ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>`;
   const moves = isNew ? [] : SHOP.moves.filter(m => m.ItemRef === it.ClientRef).sort((a, b) => String(b.MoveDate).localeCompare(String(a.MoveDate))).slice(0, 8);
   openDialog({ title: isNew ? "New item" : it.Title, save: "Save",
-    extra: isNew ? "" : `<button type="button" class="btn" id="adjBtn">Adjust stock</button>`,
+    extra: isNew ? "" : `<button type="button" class="btn" id="adjBtn">Adjust stock</button> <button type="button" class="btn" id="lblBtn">Print labels</button>`,
     body: `<div class="grid2"><label>Barcode<input type="text" name="Barcode" value="${esc(it.Barcode || "")}" required autocomplete="off"></label>
         <label>Department<input type="text" name="Department" value="${esc(it.Department || "")}" list="deptList" required></label></div>
       <datalist id="deptList">${depts().map(d => `<option value="${esc(d)}">`).join("")}</datalist>
@@ -687,6 +689,7 @@ function itemDialog(it) {
       pageShop();
     } });
   if ($("#adjBtn")) $("#adjBtn").onclick = () => { $("#dlg").close(); setTimeout(() => adjustDialog(it), 50); };
+  if ($("#lblBtn")) $("#lblBtn").onclick = () => { $("#dlg").close(); labelsAdd([{ item: it.ClientRef, qty: 1 }]); location.hash = "#/shop/labels"; };
 }
 const ADJ_REASONS = ["Correction", "Damaged", "Lost or stolen", "Found", "Returned to supplier", "Used in the shop", "Other"];
 function adjustDialog(it) {
@@ -1675,7 +1678,7 @@ function viewGrn(ref) {
   if (!d) { $("#shopBody").innerHTML = `<div class="card empty">That goods received note isn't here. <a href="#/shop/grn">Back to goods received</a></div>`; return; }
   const ls = docLines(d);
   $("#shopBody").innerHTML = `<div class="bar"><h2>Goods received ${esc(d.Title)}</h2><span class="tag ${GRN_TAG[d.DocStatus] || ""}">${esc(d.DocStatus)}</span><span class="grow"></span>
-      <a class="btn" href="#/shop/grn">Back</a><button class="btn" type="button" id="gPrint">Print</button>${admin && d.DocStatus === "Received" ? `<button class="btn danger" type="button" id="gCancel">Cancel GRN</button>` : ""}</div>
+      <a class="btn" href="#/shop/grn">Back</a><button class="btn" type="button" id="gLabels">Labels for this delivery</button><button class="btn" type="button" id="gPrint">Print</button>${admin && d.DocStatus === "Received" ? `<button class="btn danger" type="button" id="gCancel">Cancel GRN</button>` : ""}</div>
     <div class="card"><div class="grid3"><div><div class="subhead">Supplier</div><b>${esc(d.CustomerName)}</b>${d.Reference ? `<div>Invoice / docket <b>${esc(d.Reference)}</b></div>` : ""}</div>
       <div><div class="subhead">Received at</div><b>${esc(locName(d.LocRef))}</b><div class="small muted">${esc(fmtDate(d.DocDate))} · booked in by ${esc(staffName(d.ReceivedBy || d.PreparedBy))}</div></div>
       <div>${d.Notes ? `<div class="subhead">Notes</div>${esc(d.Notes)}` : ""}</div></div></div>
@@ -1684,6 +1687,7 @@ function viewGrn(ref) {
         ${admin ? `<td class="r">${K(toT(l.cost))}</td><td class="r">${K(Math.round(toT(l.cost) * shNum(l.qty)))}</td>` : ""}</tr>`).join("")}
       <tr><td></td><td><b>Total</b></td><td></td><td class="r"><b>${grnUnits(ls)}</b></td>${admin ? `<td></td><td class="r"><b>${K(toT(d.Total))}</b></td>` : ""}</tr></tbody></table></div>`;
   $("#gPrint").onclick = () => printDoc(grnDocument(d, admin));
+  $("#gLabels").onclick = () => { labelsAdd(ls.map(l => ({ item: l.item, qty: shNum(l.qty) }))); location.hash = "#/shop/labels"; };
   if ($("#gCancel")) $("#gCancel").onclick = async () => {
     if (!await ask(`Cancel ${d.Title}? The ${grnUnits(ls)} unit(s) come off the stock at ${locName(d.LocRef)} again. Use this only for a delivery booked in by mistake.`, { title: "Cancel goods received", yes: "Cancel GRN", no: "Back", danger: true })) return;
     await postMoves(ls.filter(l => SHOP.byRef.has(l.item)).map(l => ({ it: SHOP.byRef.get(l.item), qty: -shNum(l.qty), loc: d.LocRef, type: "Receive cancelled", cost: l.cost, serial: l.serial || "" })), d.Title);
@@ -1708,4 +1712,126 @@ function grnDocument(d, withCost) {
       <tr><td></td><td></td><td><b>Total units</b></td><td></td><td class="r"><b>${grnUnits(ls)}</b></td>${withCost ? `<td></td><td class="r"><b>${kina(toT(d.Total))}</b></td>` : ""}</tr></tbody></table>
     ${withCost ? `<div class="ft">Costs exclude GST.</div>` : ""}
     <div class="sigs"><div>Received by: ${esc(staffName(d.ReceivedBy || d.PreparedBy))}</div><div>Checked by</div><div>Date</div></div></body></html>`;
+}
+
+/* =====================================================================
+   LABELS - product barcode labels on plain A4 paper (or label sheets)
+   Each label: the barcode, its number, the description and the price
+   ("K88.00 inc Tax"), like ZD's own shelf labels. 13-digit retail
+   barcodes (and 12-digit UPC) print as EAN-13, anything else (ZD's own
+   short codes such as 12 or PTHPC008) as Code 128. The list is kept on
+   this computer until it's printed or cleared.
+   ===================================================================== */
+/* EAN-13: the check digit, and the 95 modules (1 = bar) */
+function eanCheck(d12) { let s = 0; for (let i = 0; i < 12; i++) s += +d12[i] * (i % 2 ? 3 : 1); return String((10 - s % 10) % 10); }
+const EAN_L = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"];
+const EAN_G = EAN_L.map(c => [...c].reverse().map(b => b === "1" ? "0" : "1").join(""));
+const EAN_R = EAN_L.map(c => [...c].map(b => b === "1" ? "0" : "1").join(""));
+const EAN_PARITY = ["LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG", "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"];
+function ean13Modules(code) {
+  const d = String(code), p = EAN_PARITY[+d[0]];
+  let m = "101";
+  for (let i = 1; i <= 6; i++) m += (p[i - 1] === "L" ? EAN_L : EAN_G)[+d[i]];
+  m += "01010";
+  for (let i = 7; i <= 12; i++) m += EAN_R[+d[i]];
+  return m + "101";
+}
+/* How a barcode prints: { kind, modules ("1"/"0" string), text (under the bars) } */
+function labelBarcode(raw) {
+  const s = String(raw ?? "").trim().replace(/\s+/g, "");
+  let d = /^\d+$/.test(s) ? s : "";
+  if (d.length === 12 && eanCheck("0" + d.slice(0, 11)) === d[11]) d = "0" + d;         // UPC-A
+  if (d.length === 13 && eanCheck(d.slice(0, 12)) === d[12])
+    return { kind: "EAN-13", modules: ean13Modules(d), text: `${d[0]} ${d.slice(1, 7)} ${d.slice(7)}`, guards: true };
+  if (!s) return null;
+  const widths = typeof ZDCard === "object" ? ZDCard.code128(s) : [];
+  let m = "", bar = true; for (const w of widths) { m += (bar ? "1" : "0").repeat(w); bar = !bar; }
+  return { kind: "Code 128", modules: m, text: s, guards: false };
+}
+/* The bars as SVG, one unit per module, with quiet zones */
+function barcodeSvg(bc, heightMm, widthMm) {
+  const q = 10, n = bc.modules.length + q * 2;
+  let x = q, rects = "";
+  for (let i = 0; i < bc.modules.length;) {
+    if (bc.modules[i] === "1") { let j = i; while (bc.modules[j] === "1") j++; rects += `<rect x="${q + i}" y="0" width="${j - i}" height="100"/>`; i = j; } else i++;
+  }
+  return `<svg class="bars" viewBox="0 0 ${n} 100" preserveAspectRatio="none" style="width:${widthMm}mm;height:${heightMm}mm" shape-rendering="crispEdges">${rects}</svg>`;
+}
+const LABEL_LAYOUTS = {
+  "2": { name: "2 across, 14 per page (99 × 38 mm) - like ZD's current labels", cols: 2, rows: 7, w: 99.1, h: 38.1, top: 15.15, left: 4.65, gapX: 2.5, gapY: 0, font: 1 },
+  "3": { name: "3 across, 21 per page (63.5 × 38 mm)", cols: 3, rows: 7, w: 63.5, h: 38.1, top: 15.15, left: 7.2, gapX: 2.5, gapY: 0, font: 0.85 },
+  "3s": { name: "3 across, 30 per page (63.5 × 27 mm) - small", cols: 3, rows: 10, w: 63.5, h: 27, top: 13.5, left: 7.2, gapX: 2.5, gapY: 0, font: 0.75 }
+};
+const LBL_KEY = () => storeKey("zd-labels");
+function labelState() {
+  if (!SHOP.labels) { try { SHOP.labels = JSON.parse(localStorage.getItem(LBL_KEY()) || "null"); } catch {}
+    SHOP.labels ||= { lines: [], layout: "2", price: true, cut: true, skip: 0 }; }
+  return SHOP.labels;
+}
+const saveLabels = () => { try { localStorage.setItem(LBL_KEY(), JSON.stringify(SHOP.labels)); } catch {} };
+function labelsAdd(list) {
+  const L = labelState();
+  for (const x of list) { if (!x.item || !(x.qty > 0)) continue; const l = L.lines.find(y => y.item === x.item); if (l) l.qty += x.qty; else L.lines.push({ item: x.item, qty: x.qty }); }
+  saveLabels(); toast(`${list.reduce((a, x) => a + (x.qty || 0), 0)} label(s) added`);
+}
+const priceLabel = it => `K${kina(toT(it.Sell))}${it.TaxCode === "N-T" ? "" : " inc Tax"}`;
+function labelHtml(it, f) {
+  const bc = labelBarcode(it.Barcode), barW = Math.min(f.w - 7, bc ? (bc.modules.length + 20) * 0.75 : 0);
+  return `<div class="lbl">${bc ? barcodeSvg(bc, f.h * (f.rows > 7 ? 0.3 : 0.36), barW) : `<div class="nobc">no barcode</div>`}
+    <div class="num" style="width:${barW}mm;padding-left:${bc ? (barW * 10 / (bc.modules.length + 20)).toFixed(2) : 0}mm">${esc(bc ? bc.text : "")}</div>
+    <div class="desc">${esc(it.Title)}</div>${f.price ? `<div class="price">${esc(priceLabel(it))}</div>` : ""}</div>`;
+}
+/* The pages: one label per unit, laid out in rows; "skip" leaves used spaces on a part-used label sheet */
+function labelsDocument(L) {
+  const lay = LABEL_LAYOUTS[L.layout] || LABEL_LAYOUTS["2"], per = lay.cols * lay.rows, f = { ...lay, price: L.price };
+  const cells = [...Array(Math.max(0, Math.min(per - 1, Math.round(shNum(L.skip))))).fill(null)];
+  for (const l of L.lines) { const it = SHOP.byRef.get(l.item); if (it) for (let k = 0; k < l.qty; k++) cells.push(it); }
+  const pages = []; for (let i = 0; i < cells.length; i += per) pages.push(cells.slice(i, i + per));
+  const fs = lay.font;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Product labels</title><style>
+    @page{size:A4;margin:0}*{box-sizing:border-box}body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#000}
+    .sheet{width:210mm;height:297mm;padding:${lay.top}mm 0 0 ${lay.left}mm;display:grid;grid-template-columns:repeat(${lay.cols},${lay.w}mm);grid-auto-rows:${lay.h}mm;column-gap:${lay.gapX}mm;row-gap:${lay.gapY}mm;page-break-after:always;overflow:hidden}
+    .sheet:last-child{page-break-after:auto}
+    .cell{position:relative;overflow:hidden;padding:2.8mm 3.5mm 2mm;${L.cut ? "outline:0.2mm dashed #bbb;outline-offset:-0.1mm;" : ""}}
+    .bars{display:block;fill:#000}.num{font-size:${(7 * fs).toFixed(1)}pt;letter-spacing:.3px;margin-top:.4mm;white-space:nowrap}
+    .desc{font-size:${(9 * fs).toFixed(1)}pt;margin-top:1.6mm;line-height:1.15;max-height:2.3em;overflow:hidden}
+    .price{position:absolute;right:3.5mm;bottom:2.4mm;font-weight:700;font-size:${(12 * fs).toFixed(1)}pt}
+    .nobc{font-size:8pt;color:#888;height:8mm}
+  </style></head><body>${pages.map(p => `<div class="sheet">${p.map(it => `<div class="cell">${it ? labelHtml(it, f) : ""}</div>`).join("")}</div>`).join("")}</body></html>`;
+}
+function pageLabels() {
+  const L = labelState(), lay = LABEL_LAYOUTS[L.layout] || LABEL_LAYOUTS["2"];
+  const total = L.lines.reduce((a, l) => a + l.qty, 0), per = lay.cols * lay.rows, sheets = Math.ceil((total + shNum(L.skip)) / per);
+  const grns = SHOP.docs.filter(d => d.Kind === "GRN" && d.DocStatus !== "Cancelled").sort((a, b) => String(b.DocDate).localeCompare(String(a.DocDate)) || String(b.Title).localeCompare(String(a.Title), undefined, { numeric: true })).slice(0, 30);
+  $("#shopBody").innerHTML = `<div class="cols"><div class="card scancard"><h3>Labels to print</h3>
+        <div class="scanwrap"><input id="lScan" class="scan" type="search" autocomplete="off" placeholder="Scan or search an item to add its labels…"><div id="lSugg" class="sugg" hidden></div></div>
+        ${grns.length ? `<div class="bar" style="margin:10px 0 0"><select id="lGrn" style="max-width:none;flex:1"><option value="">Add one label per unit from a delivery (goods received)…</option>
+          ${grns.map(d => `<option value="${esc(d.ClientRef)}">${esc(d.Title)} · ${esc(fmtDate(d.DocDate))} · ${esc(d.CustomerName)} · ${grnUnits(docLines(d))} unit(s)</option>`).join("")}</select></div>` : ""}
+        ${L.lines.length ? `<table class="rows cart" style="margin-top:10px"><thead><tr><th>Item</th><th>Barcode</th><th class="r">Price</th><th class="r">Labels</th><th></th></tr></thead><tbody>
+          ${L.lines.map((l, i) => { const it = SHOP.byRef.get(l.item); if (!it) return ""; const bc = labelBarcode(it.Barcode);
+            return `<tr><td><b>${esc(it.Title)}</b></td><td class="small"><span class="mono">${esc(it.Barcode || "")}</span> <span class="muted">${bc ? bc.kind : "none - no label barcode"}</span></td>
+              <td class="r">${esc(priceLabel(it))}</td><td class="r"><input class="qty" type="number" min="1" step="1" value="${l.qty}" data-lq="${i}"></td>
+              <td><button class="btn sm danger" type="button" data-ld="${i}">✕</button></td></tr>`; }).join("")}</tbody></table>`
+          : `<p class="small muted" style="margin:10px 0 0">Scan or search items to add them (scanning again adds another label), or add a whole delivery. Items also have a <b>Print labels</b> button, and so does each goods received note.</p>`}</div>
+      <div class="card"><h3>Paper</h3>
+        <label>Layout<select id="lLay">${Object.entries(LABEL_LAYOUTS).map(([k, x]) => `<option value="${k}" ${k === L.layout ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+        <label class="chk"><input type="checkbox" id="lPrice" ${L.price ? "checked" : ""}> Show the price</label>
+        <label class="chk"><input type="checkbox" id="lCut" ${L.cut ? "checked" : ""}> Print light cutting lines (plain paper)</label>
+        <label>Start at label no. (skip the ones already used on a label sheet)<input type="number" id="lSkip" min="1" max="${per}" step="1" value="${shNum(L.skip) + 1}"></label>
+        <p class="small muted">In the print window choose <b>A4</b>, <b>Scale 100%</b> (not "Fit to page"), <b>Margins: None</b>, and turn off headers and footers, so the labels line up with a label sheet.</p>
+        <div class="bar" style="margin:0"><span><b>${total}</b> label(s) · ${sheets || 0} page(s)</span><span class="grow"></span>
+          <button class="btn" type="button" id="lClear" ${L.lines.length ? "" : "disabled"}>Clear</button><button class="btn" type="button" id="lPrev" ${total ? "" : "disabled"}>Preview</button>
+          <button class="btn primary" type="button" id="lPrint" ${total ? "" : "disabled"}>Print</button></div></div></div>
+    <div id="lView"></div>`;
+  wireItemSearch($("#lScan"), $("#lSugg"), it => { labelsAdd([{ item: it.ClientRef, qty: 1 }]); pageLabels(); $("#lScan").focus(); });
+  if ($("#lGrn")) $("#lGrn").onchange = e => { const d = SHOP.docs.find(x => x.ClientRef === e.target.value); if (d) { labelsAdd(docLines(d).map(l => ({ item: l.item, qty: shNum(l.qty) }))); pageLabels(); } };
+  $$("[data-lq]").forEach(i => i.onchange = () => { L.lines[+i.dataset.lq].qty = Math.max(1, Math.round(shNum(i.value))); saveLabels(); pageLabels(); });
+  $$("[data-ld]").forEach(b => b.onclick = () => { L.lines.splice(+b.dataset.ld, 1); saveLabels(); pageLabels(); });
+  $("#lLay").onchange = e => { L.layout = e.target.value; saveLabels(); pageLabels(); };
+  $("#lPrice").onchange = e => { L.price = e.target.checked; saveLabels(); };
+  $("#lCut").onchange = e => { L.cut = e.target.checked; saveLabels(); };
+  $("#lSkip").onchange = e => { L.skip = Math.max(0, Math.min(per - 1, Math.round(shNum(e.target.value)) - 1)); saveLabels(); pageLabels(); };
+  $("#lClear").onclick = () => { L.lines = []; L.skip = 0; saveLabels(); pageLabels(); };
+  $("#lPrev").onclick = () => { $("#lView").innerHTML = `<div class="card"><h3>Preview (first page)</h3><iframe class="lblview" srcdoc="${esc(labelsDocument(L))}"></iframe></div>`; };
+  $("#lPrint").onclick = () => printDoc(labelsDocument(L));
 }
