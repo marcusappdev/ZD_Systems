@@ -1758,14 +1758,15 @@ function barcodeSvg(bc, heightMm, widthMm) {
   return `<svg class="bars" viewBox="0 0 ${n} 100" preserveAspectRatio="none" style="width:${widthMm}mm;height:${heightMm}mm" shape-rendering="crispEdges">${rects}</svg>`;
 }
 const LABEL_LAYOUTS = {
-  "2": { name: "2 across, 14 per page (99 × 38 mm) - like ZD's current labels", cols: 2, rows: 7, w: 99.1, h: 38.1, top: 15.15, left: 4.65, gapX: 2.5, gapY: 0, font: 1 },
+  "24": { name: "3 across, 24 per page (63.5 × 33.9 mm) - ZD's usual", cols: 3, rows: 8, w: 63.5, h: 33.9, top: 12.9, left: 7.2, gapX: 2.5, gapY: 0, font: 0.82 },
+  "2": { name: "2 across, 14 per page (99 × 38 mm) - large", cols: 2, rows: 7, w: 99.1, h: 38.1, top: 15.15, left: 4.65, gapX: 2.5, gapY: 0, font: 1 },
   "3": { name: "3 across, 21 per page (63.5 × 38 mm)", cols: 3, rows: 7, w: 63.5, h: 38.1, top: 15.15, left: 7.2, gapX: 2.5, gapY: 0, font: 0.85 },
   "3s": { name: "3 across, 30 per page (63.5 × 27 mm) - small", cols: 3, rows: 10, w: 63.5, h: 27, top: 13.5, left: 7.2, gapX: 2.5, gapY: 0, font: 0.75 }
 };
 const LBL_KEY = () => storeKey("zd-labels");
 function labelState() {
   if (!SHOP.labels) { try { SHOP.labels = JSON.parse(localStorage.getItem(LBL_KEY()) || "null"); } catch {}
-    SHOP.labels ||= { lines: [], layout: "2", price: true, cut: true, skip: 0 }; }
+    SHOP.labels ||= { lines: [], layout: "24", price: true, cut: true, skip: 0 }; }
   return SHOP.labels;
 }
 const saveLabels = () => { try { localStorage.setItem(LBL_KEY(), JSON.stringify(SHOP.labels)); } catch {} };
@@ -1783,7 +1784,7 @@ function labelHtml(it, f) {
 }
 /* The pages: one label per unit, laid out in rows; "skip" leaves used spaces on a part-used label sheet */
 function labelsDocument(L) {
-  const lay = LABEL_LAYOUTS[L.layout] || LABEL_LAYOUTS["2"], per = lay.cols * lay.rows, f = { ...lay, price: L.price };
+  const lay = LABEL_LAYOUTS[L.layout] || LABEL_LAYOUTS["24"], per = lay.cols * lay.rows, f = { ...lay, price: L.price };
   const cells = [...Array(Math.max(0, Math.min(per - 1, Math.round(shNum(L.skip))))).fill(null)];
   for (const l of L.lines) { const it = SHOP.byRef.get(l.item); if (it) for (let k = 0; k < l.qty; k++) cells.push(it); }
   const pages = []; for (let i = 0; i < cells.length; i += per) pages.push(cells.slice(i, i + per));
@@ -1800,7 +1801,7 @@ function labelsDocument(L) {
   </style></head><body>${pages.map(p => `<div class="sheet">${p.map(it => `<div class="cell">${it ? labelHtml(it, f) : ""}</div>`).join("")}</div>`).join("")}</body></html>`;
 }
 function pageLabels() {
-  const L = labelState(), lay = LABEL_LAYOUTS[L.layout] || LABEL_LAYOUTS["2"];
+  const L = labelState(), lay = LABEL_LAYOUTS[L.layout] || LABEL_LAYOUTS["24"];
   const total = L.lines.reduce((a, l) => a + l.qty, 0), per = lay.cols * lay.rows, sheets = Math.ceil((total + shNum(L.skip)) / per);
   const grns = SHOP.docs.filter(d => d.Kind === "GRN" && d.DocStatus !== "Cancelled").sort((a, b) => String(b.DocDate).localeCompare(String(a.DocDate)) || String(b.Title).localeCompare(String(a.Title), undefined, { numeric: true })).slice(0, 30);
   $("#shopBody").innerHTML = `<div class="cols"><div class="card scancard"><h3>Labels to print</h3>
