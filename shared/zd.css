@@ -347,3 +347,6 @@ table.cart tr.sub td{padding:8px 10px 10px;border-top:0}
 table.cart input.money{width:120px}
 .fixedqty{display:inline-block;min-width:40px;text-align:right;font-weight:600;padding:7px 9px}
 iframe.lblview{width:100%;height:80vh;border:1px solid var(--line);border-radius:8px;background:#fff}
+/* payment: GST-free buyer, bank chips */
+.gstfree{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;background:var(--surface2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:0 0 12px}
+.gstfree input[type=text]{max-width:240px;margin:0}

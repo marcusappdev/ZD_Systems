@@ -50,6 +50,8 @@ const SHOP_CFG = Object.assign({
   NAME: "ZD Systems", LEGAL: "", ADDRESS: "", PHONE: "", EMAIL: "", TIN: "", GST_NO: "", FOOTER: "Thank you for your business",
   GST_RATE: 0.10,
   PAY_METHODS: ["Cash", "EFTPOS", "Bank transfer", "Cheque"],
+  PAY_BANKS: { EFTPOS: ["BSP", "Kina Bank"] },
+  GST_FREE_NOTE: "GST-free supply - GST Act s65A",
   CONTROL_BY_DEPT: { Firearms: "Firearm", Ammo: "Licence", Magazine: "Licence" },
   SERVICE_DEPTS: ["Service 01", "ID"],
   LICENCE_RULE: "block",
@@ -74,11 +76,22 @@ const bcKey = b => { const s = String(b ?? "").trim().toUpperCase().replace(/\s+
 /* GST inside a GST-inclusive amount */
 const gstT = (amountT, taxed, rate = 0.1) => taxed ? Math.round(amountT * rate / (1 + rate)) : 0;
 const lineT = l => l.priceT * l.qty - (l.discT || 0);
-function cartTotals(lines, rate = 0.1) {
-  let count = 0, grossT = 0, discT = 0, totalT = 0, gst = 0;
-  for (const l of lines) { const a = lineT(l); count += l.qty; grossT += l.priceT * l.qty; discT += l.discT || 0; totalT += a; gst += gstT(a, l.taxed, rate); }
-  return { count, grossT, discT, totalT, gstT: gst };
+/* A GST-free buyer (GST Act s65A) pays the price without its GST */
+const exGstT = (amountT, taxed, rate = 0.1) => amountT - gstT(amountT, taxed, rate);
+function cartTotals(lines, rate = 0.1, gstFree = false) {
+  let count = 0, grossT = 0, discT = 0, totalT = 0, gst = 0, freeT = 0;
+  for (const l of lines) {
+    const a = lineT(l), g = gstT(a, l.taxed, rate);
+    count += l.qty; grossT += l.priceT * l.qty; discT += l.discT || 0;
+    if (gstFree) { totalT += a - g; freeT += g; } else { totalT += a; gst += g; }
+  }
+  return { count, grossT, discT, totalT, gstT: gst, gstOffT: freeT };
 }
+/* how a payment reads on receipts and reports: "EFTPOS · BSP" */
+const payName = p => `${p.method}${p.bank ? " · " + p.bank : ""}`;
+const splitPayName = n => { const [method, bank] = String(n).split(" · "); return bank ? { method, bank } : { method }; };
+/* every way of paying, with each EFTPOS bank as its own choice */
+const payChoices = (cfg = SHOP_CFG) => cfg.PAY_METHODS.flatMap(m => ((cfg.PAY_BANKS || {})[m] || []).length ? cfg.PAY_BANKS[m].map(b => `${m} · ${b}`) : [m]);
 /* "Firearm" (holder + serial + PTB), "Licence" (holder with a current licence) or "None" */
 const controlOf = (it, cfg = SHOP_CFG) => ["Firearm", "Licence", "None"].includes(it?.Control) ? it.Control : (cfg.CONTROL_BY_DEPT?.[it?.Department] || "None");
 const isService = (it, cfg = SHOP_CFG) => it?.Service === "Yes" || (cfg.SERVICE_DEPTS || []).includes(it?.Department);
@@ -418,7 +431,7 @@ function pageTill() {
   if (!document.activeElement || document.activeElement === document.body) $("#scan").focus();
 }
 function tillSide() {
-  const c = cart(), h = holder(c.holderRef), tot = cartTotals(c.lines, SHOP_CFG.GST_RATE), chk = tillCheck(), side = $("#tillSide"); if (!side) return;
+  const c = cart(), h = holder(c.holderRef), tot = cartTotals(c.lines, SHOP_CFG.GST_RATE, c.gstFree), chk = tillCheck(), side = $("#tillSide"); if (!side) return;
   const needs = c.lines.some(l => l.control !== "None");
   const ls = holderLics(h).sort((a, b) => (statusOf(a) !== "Active") - (statusOf(b) !== "Active"));
   side.innerHTML = `<div class="card"><div class="bar"><h3>Customer</h3><span class="grow"></span>${h ? `<button class="btn sm" type="button" id="custX">Change</button>` : ""}</div>
@@ -434,7 +447,8 @@ function tillSide() {
       ${chk.block.length || chk.warn.length ? `<ul class="checks">${chk.block.map(m => `<li class="block">${esc(m)}</li>`).join("")}${chk.warn.map(m => `<li class="warn">${esc(m)}</li>`).join("")}</ul>` : ""}
       <div class="row"><span>Items</span><span>${tot.count}</span></div>
       ${tot.discT ? `<div class="row"><span>Discount</span><span>-${K(tot.discT)}</span></div>` : ""}
-      <div class="row muted"><span>GST included</span><span>${K(tot.gstT)}</span></div>
+      ${c.gstFree ? `<div class="row"><span>GST-free buyer (s65A)</span><span>-${K(tot.gstOffT)}</span></div>`
+        : `<div class="row muted"><span>GST included</span><span>${K(tot.gstT)}</span></div>`}
       <div class="row grand"><span>Total</span><span>${K(tot.totalT)}</span></div>
       ${c.invRef ? `<div class="small muted">Invoice ${esc(c.invNo)}</div>` : ""}
       <button class="btn primary pay" type="button" id="payBtn" ${!c.lines.length || chk.block.length ? "disabled" : ""}>Pay <span class="small">(F9)</span></button>
@@ -461,14 +475,18 @@ if (typeof document !== "undefined") document.addEventListener("keydown", e => {
 });
 
 /* ---------------- payment ---------------- */
-const payLabel = pays => [...new Set(pays.map(p => p.method))].join(" + ") || "No charge";
+const payLabel = pays => [...new Set(pays.map(payName))].join(" + ") || "No charge";
 function openPay() {
-  const c = cart(), tot = cartTotals(c.lines, SHOP_CFG.GST_RATE), pays = [], t = tillSettings();
+  const c = cart(), pays = [], t = tillSettings();
   if (tillCheck().block.length) return;
-  let method = SHOP_CFG.PAY_METHODS[0];
+  let tot = cartTotals(c.lines, SHOP_CFG.GST_RATE, c.gstFree), method = SHOP_CFG.PAY_METHODS[0], bank = "";
+  const banksOf = m => (SHOP_CFG.PAY_BANKS || {})[m] || [];
   openDialog({ title: "Payment", save: "Complete sale",
-    body: `<div class="paytot"><span>Total</span><b>${K(tot.totalT)}</b></div>
+    body: `<div class="paytot"><span>Total</span><b id="pTot">${K(tot.totalT)}</b></div>
+      <div class="gstfree"><label class="chk" style="margin:0"><input type="checkbox" id="pFree" ${c.gstFree ? "checked" : ""}> GST-free buyer (GST Act s65A)</label>
+        <span class="small muted" id="pFreeNote">${c.gstFree ? `GST of ${K(tot.gstOffT)} taken off` : ""}</span></div>
       <div class="chips" id="pMeth">${SHOP_CFG.PAY_METHODS.map(m => `<button type="button" class="chip ${m === method ? "on" : ""}" data-m="${esc(m)}">${esc(m)}</button>`).join("")}</div>
+      <div class="chips" id="pBank" style="margin-top:8px" hidden></div>
       <div class="grid2" style="margin-top:12px"><label>Amount (K)<input type="text" id="pAmt" class="money big" inputmode="decimal" autocomplete="off" style="max-width:none"></label>
         <label id="pRefL">Reference <span class="muted">(card slip, transfer or cheque no)</span><input type="text" id="pRef" autocomplete="off"></label></div>
       <div class="bar" style="margin:0"><button type="button" class="btn" id="pAdd">Add this payment</button><span class="small muted">For a split payment, add each part.</span></div>
@@ -478,7 +496,7 @@ function openPay() {
       <div class="chips">${[["80", "80mm till slip"], ["A4", "A4 tax invoice"], ["none", "No receipt"]].map(([v, n]) => `<label class="chk chip"><input type="radio" name="rcpt" value="${v}" ${t.receipt === v ? "checked" : ""}> ${n}</label>`).join("")}</div>
       <div id="pMsg" class="small" style="color:var(--bad);margin-top:8px"></div>`,
     onSubmit: async f => {
-      if (pays.length === 0 || payState(tot.totalT, pays).dueT > 0) { if (toT($("#pAmt").value) > 0) addPay(); }
+      if (pays.length === 0 || payState(tot.totalT, pays).dueT > 0) { if (toT($("#pAmt").value) > 0 && !addPay()) return false; }
       const st = payState(tot.totalT, pays);
       if (!st.ok) { $("#pMsg").textContent = st.dueT > 0 ? `Still to pay: ${K(st.dueT)}` : "Only cash can be more than the amount due (change is given in cash)."; return false; }
       await completeSale(pays, st, f.rcpt || "none");
@@ -486,7 +504,7 @@ function openPay() {
   const amt = $("#pAmt"), ref = $("#pRef");
   const draw = () => {
     const st = payState(tot.totalT, pays);
-    $("#pList").innerHTML = pays.map((p, i) => `<li><span class="grow"><b>${esc(p.method)}</b>${p.ref ? ` <span class="small muted">${esc(p.ref)}</span>` : ""}</span><b>${K(p.amountT)}</b>
+    $("#pList").innerHTML = pays.map((p, i) => `<li><span class="grow"><b>${esc(payName(p))}</b>${p.ref ? ` <span class="small muted">${esc(p.ref)}</span>` : ""}</span><b>${K(p.amountT)}</b>
       <button type="button" class="btn sm danger" data-pdel="${i}">✕</button></li>`).join("");
     $$("[data-pdel]").forEach(b => b.onclick = () => { pays.splice(+b.dataset.pdel, 1); draw(); });
     $("#pSum").innerHTML = `<div class="row"><span>Paid</span><b>${K(st.paidT)}</b></div>` + (st.dueT > 0 ? `<div class="row"><span>Still to pay</span><b style="color:var(--bad)">${K(st.dueT)}</b></div>` : "")
@@ -495,10 +513,22 @@ function openPay() {
     $("#pMsg").textContent = "";
   };
   const addPay = () => {
-    const a = toT(amt.value); if (a <= 0) return;
-    pays.push({ method, amountT: a, ref: method === "Cash" ? "" : ref.value.trim() }); ref.value = ""; draw();
+    const a = toT(amt.value); if (a <= 0) return true;
+    if (banksOf(method).length && !bank) { $("#pMsg").textContent = `Choose which bank's ${method} machine took the payment.`; return false; }
+    pays.push({ method, bank: banksOf(method).length ? bank : "", amountT: a, ref: method === "Cash" ? "" : ref.value.trim() }); ref.value = ""; draw(); return true;
   };
-  $$("#pMeth [data-m]").forEach(b => b.onclick = () => { method = b.dataset.m; $$("#pMeth .chip").forEach(x => x.classList.toggle("on", x === b)); $("#pRefL").hidden = method === "Cash"; amt.focus(); amt.select(); });
+  const drawBanks = () => {
+    const bs = banksOf(method), box = $("#pBank"); box.hidden = !bs.length;
+    box.innerHTML = bs.length ? `<span class="small muted" style="align-self:center">${esc(method)} machine:</span>` + bs.map(x => `<button type="button" class="chip ${x === bank ? "on" : ""}" data-bank="${esc(x)}">${esc(x)}</button>`).join("") : "";
+    $$("#pBank [data-bank]").forEach(b => b.onclick = () => { bank = b.dataset.bank; drawBanks(); $("#pMsg").textContent = ""; amt.focus(); });
+  };
+  $$("#pMeth [data-m]").forEach(b => b.onclick = () => { method = b.dataset.m; bank = ""; $$("#pMeth .chip").forEach(x => x.classList.toggle("on", x === b)); $("#pRefL").hidden = method === "Cash"; drawBanks(); amt.focus(); amt.select(); });
+  // GST-free buyer: the total drops by the GST; payments already added stay as they are
+  $("#pFree").onchange = e => {
+    c.gstFree = e.target.checked; saveCart(); tot = cartTotals(c.lines, SHOP_CFG.GST_RATE, c.gstFree);
+    $("#pTot").textContent = K(tot.totalT); $("#pFreeNote").textContent = c.gstFree ? `GST of ${K(tot.gstOffT)} taken off` : "";
+    draw(); tillSide();
+  };
   $("#pAdd").onclick = () => { addPay(); amt.focus(); };
   draw(); setTimeout(() => { amt.focus(); amt.select(); }, 50);
 }
@@ -509,20 +539,25 @@ function nextReceiptNo(till) {
   n++; localStorage.setItem(key, String(n));
   return receiptNo(till, today(), n);
 }
-const saleLine = (l, rate) => ({ item: l.item, barcode: l.barcode, desc: l.desc, dept: l.dept, qty: l.qty, price: l.priceT / 100, disc: (l.discT || 0) / 100,
-  amount: lineT(l) / 100, gst: gstT(lineT(l), l.taxed, rate) / 100, taxed: !!l.taxed, cost: l.cost || 0, control: l.control || "None",
-  ...(l.service ? { noStock: true } : {}), ...(l.pkg ? { pkg: true } : {}), ...(l.control === "Firearm" ? { serial: String(l.serial || "").trim(), ptbNo: String(l.ptbNo || "").trim(), ptbDate: l.ptbDate || "" } : {}) });
+/* a line of the sale; for a GST-free buyer its amount is without GST (and the unit price shown is that amount / qty) */
+const saleLine = (l, rate, gstFree = false) => { const a = lineT(l), ex = exGstT(a, l.taxed, rate); return { item: l.item, barcode: l.barcode, desc: l.desc, dept: l.dept, qty: l.qty,
+  price: gstFree && l.taxed ? Math.round(ex / (l.qty || 1)) / 100 : l.priceT / 100, disc: gstFree && l.taxed ? Math.round((l.discT || 0) - gstT(l.discT || 0, true, rate)) / 100 : (l.discT || 0) / 100,
+  amount: (gstFree ? ex : a) / 100, gst: gstFree ? 0 : gstT(a, l.taxed, rate) / 100, taxed: gstFree ? false : !!l.taxed, ...(gstFree && l.taxed ? { gstFree: true } : {}), cost: l.cost || 0, control: l.control || "None",
+  ...(l.service ? { noStock: true } : {}), ...(l.pkg ? { pkg: true } : {}), ...(l.control === "Firearm" ? { serial: String(l.serial || "").trim(), ptbNo: String(l.ptbNo || "").trim(), ptbDate: l.ptbDate || "" } : {}) }; };
 async function completeSale(pays, st, rcpt) {
-  const c = cart(), rate = SHOP_CFG.GST_RATE, tot = cartTotals(c.lines, rate), t = tillSettings(), ref = newRef(), no = nextReceiptNo(t.code), h = holder(c.holderRef);
-  const lines = c.lines.map(l => saleLine(l, rate));
+  const c = cart(), rate = SHOP_CFG.GST_RATE, free = !!c.gstFree, tot = cartTotals(c.lines, rate, free), t = tillSettings(), ref = newRef(), no = nextReceiptNo(t.code), h = holder(c.holderRef);
+  const lines = c.lines.map(l => saleLine(l, rate, free));
   const fields = { Title: no, SaleDate: today(), SaleTime: hhmm(new Date()), SoldBy: me(), Till: t.code, LocRef: tillLoc(),
     CustomerName: h ? fullName(h) : c.custName.trim(), CustomerPhone: h ? String(h.Phone || "") : c.custPhone.trim(), HolderRef: h?.ClientRef || "", LicenceNo: h?.LicenceNo ? String(h.LicenceNo) : "",
     ItemCount: tot.count, Total: tot.totalT / 100, GST: tot.gstT / 100, Discount: tot.discT / 100, Change: st.changeT / 100,
-    PayMethod: payLabel(pays), Payments: JSON.stringify(pays.map(p => ({ method: p.method, amount: p.amountT / 100, ref: p.ref || "" }))),
-    Lines: JSON.stringify(lines), SaleStatus: "Completed", RefundOf: "", Notes: c.invRef ? `Payment of invoice ${c.invNo}` : c.notes || "", SourceRef: c.invRef || "", ClientRef: ref };
+    PayMethod: payLabel(pays), Payments: JSON.stringify(pays.map(p => ({ method: p.method, ...(p.bank ? { bank: p.bank } : {}), amount: p.amountT / 100, ref: p.ref || "" }))),
+    GstFree: free ? "Yes" : "",
+    Lines: JSON.stringify(lines), SaleStatus: "Completed", RefundOf: "",
+    Notes: [c.invRef ? `Payment of invoice ${c.invNo}` : c.notes || "", free ? SHOP_CFG.GST_FREE_NOTE : ""].filter(Boolean).join(" · "), SourceRef: c.invRef || "", ClientRef: ref };
   const sale = shopMerge(LISTS.sales, ref, fields); shopIndex();
   await enqueue({ kind: "upsert", list: LISTS.sales, ref, label: `Sale ${no} · ${K(tot.totalT)}`, fields });
   const ctl = lines.filter(l => l.control !== "None");
+  if (free) logActivity("Shop GST-free sale", h, null, `${no}: ${K(tot.totalT)} without GST (GST ${K(tot.gstOffT)} not charged) · ${fields.CustomerName || "customer not named"}`);
   if (ctl.length) logActivity("Shop sale", h, null, `${no}: ` + ctl.map(l => `${l.qty} × ${l.desc}${l.serial ? " · SN " + l.serial : ""}${l.ptbNo ? " · PTB " + l.ptbNo : ""}`).join("; "));
   if (c.invRef) await saveDoc(c.invRef, { DocStatus: "Paid", PaidDate: today(), SaleRef: ref, SaleNo: no }, `Invoice ${c.invNo} paid`);
   if (rcpt !== t.receipt) saveTill({ ...t, receipt: rcpt });
@@ -581,14 +616,15 @@ function receiptHtml(s, kind) {
     ${s.CustomerName ? `<div class="row"><span>Customer</span><span>${esc(s.CustomerName)}</span></div>` : ""}
     ${s.LicenceNo ? `<div class="row"><span>Licence no</span><span>${esc(s.LicenceNo)}</span></div>` : ""}
     <div class="hr"></div>
-    ${ls.map(l => l.pkg ? `<div class="sm">&nbsp;&nbsp;incl. ${Math.abs(l.qty)} × ${esc(l.desc)}</div>${gunLine(l) ? `<div class="sm">&nbsp;&nbsp;${gunLine(l)}</div>` : ""}` : `<div class="ln">${esc(l.desc)}</div><div class="row sm"><span>${Math.abs(l.qty)} × ${K(toT(l.price))}${l.disc ? " less " + K(toT(Math.abs(l.disc))) : ""}${l.taxed ? "" : " (no GST)"}</span><b>${K(toT(l.amount))}</b></div>
+    ${ls.map(l => l.pkg ? `<div class="sm">&nbsp;&nbsp;incl. ${Math.abs(l.qty)} × ${esc(l.desc)}</div>${gunLine(l) ? `<div class="sm">&nbsp;&nbsp;${gunLine(l)}</div>` : ""}` : `<div class="ln">${esc(l.desc)}</div><div class="row sm"><span>${Math.abs(l.qty)} × ${K(toT(l.price))}${l.disc ? " less " + K(toT(Math.abs(l.disc))) : ""}${l.taxed || l.gstFree ? "" : " (no GST)"}</span><b>${K(toT(l.amount))}</b></div>
       ${gunLine(l) ? `<div class="sm">${gunLine(l)}</div>` : ""}`).join("")}
     <div class="hr"></div>
     <div class="row tot"><span>${refund ? "REFUNDED" : "TOTAL"}</span><span>${K(toT(s.Total))}</span></div>
-    <div class="row sm"><span>Includes GST</span><span>${K(toT(s.GST))}</span></div>
+    ${s.GstFree === "Yes" ? `<div class="sm b">${esc(SHOP_CFG.GST_FREE_NOTE)}</div>`
+      : `<div class="row sm"><span>Includes GST</span><span>${K(toT(s.GST))}</span></div>`}
     ${toT(s.Discount) ? `<div class="row sm"><span>You saved</span><span>${K(toT(s.Discount))}</span></div>` : ""}
     <div class="hr"></div>
-    ${pays.map(p => `<div class="row"><span>${esc(p.method)}${p.ref ? " " + esc(p.ref) : ""}</span><span>${K(toT(p.amount))}</span></div>`).join("")}
+    ${pays.map(p => `<div class="row"><span>${esc(payName(p))}${p.ref ? " " + esc(p.ref) : ""}</span><span>${K(toT(p.amount))}</span></div>`).join("")}
     ${toT(s.Change) ? `<div class="row b"><span>Change</span><span>${K(toT(s.Change))}</span></div>` : ""}
     <div class="hr"></div><div class="c sm">${esc(C.FOOTER)}</div>${refund && s.Notes ? `<div class="c sm">${esc(s.Notes)}</div>` : ""}</div>`;
   return `<table class="hd"><tr><td><div class="nm">${esc(C.NAME)}</div>${head.map(x => `<div>${esc(x)}</div>`).join("")}</td>
@@ -597,12 +633,13 @@ function receiptHtml(s, kind) {
     <div class="to"><b>Customer</b><br>${esc(s.CustomerName || "Cash sale")}${s.LicenceNo ? `<br>Firearms licence no ${esc(s.LicenceNo)}` : ""}${s.CustomerPhone ? `<br>Phone ${esc(s.CustomerPhone)}` : ""}</div>
     <table class="ln"><thead><tr><th>Description</th><th>Code</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Discount</th><th class="r">GST</th><th class="r">Amount</th></tr></thead><tbody>
       ${ls.map(l => l.pkg ? `<tr><td style="padding-left:20px"><small>incl. ${esc(l.desc)}${gunLine(l) ? " · " + gunLine(l) : ""}</small></td><td><small>${esc(l.barcode)}</small></td><td class="r"><small>${l.qty}</small></td><td colspan="4"></td></tr>` : `<tr><td>${esc(l.desc)}${gunLine(l) ? `<br><small>${gunLine(l)}</small>` : ""}</td><td>${esc(l.barcode)}</td><td class="r">${l.qty}</td><td class="r">${K(toT(l.price))}</td>
-        <td class="r">${l.disc ? K(toT(l.disc)) : ""}</td><td class="r">${l.taxed ? K(toT(l.gst)) : "no GST"}</td><td class="r">${K(toT(l.amount))}</td></tr>`).join("")}</tbody></table>
+        <td class="r">${l.disc ? K(toT(l.disc)) : ""}</td><td class="r">${l.taxed ? K(toT(l.gst)) : l.gstFree ? "GST-free" : "no GST"}</td><td class="r">${K(toT(l.amount))}</td></tr>`).join("")}</tbody></table>
     <table class="sum"><tr><td>Total excluding GST</td><td class="r">${K(toT(s.Total) - toT(s.GST))}</td></tr><tr><td>GST</td><td class="r">${K(toT(s.GST))}</td></tr>
       <tr class="g"><td>${refund ? "Total refunded" : "Total"}</td><td class="r">${K(toT(s.Total))}</td></tr>
-      ${pays.map(p => `<tr><td>${refund ? "Refunded by" : "Paid by"} ${esc(p.method)}${p.ref ? " (" + esc(p.ref) + ")" : ""}</td><td class="r">${K(toT(p.amount))}</td></tr>`).join("")}
+      ${pays.map(p => `<tr><td>${refund ? "Refunded by" : "Paid by"} ${esc(payName(p))}${p.ref ? " (" + esc(p.ref) + ")" : ""}</td><td class="r">${K(toT(p.amount))}</td></tr>`).join("")}
       ${toT(s.Change) ? `<tr><td>Change</td><td class="r">${K(toT(s.Change))}</td></tr>` : ""}</table>
-    <div class="ft">Prices include GST at ${Math.round(SHOP_CFG.GST_RATE * 100)}% unless marked "no GST". ${esc(C.FOOTER)}${refund && s.Notes ? "<br>" + esc(s.Notes) : ""}</div>`;
+    <div class="ft">${s.GstFree === "Yes" ? `<b>${esc(SHOP_CFG.GST_FREE_NOTE)}</b>. No GST charged.`
+      : `Prices include GST at ${Math.round(SHOP_CFG.GST_RATE * 100)}% unless marked "no GST".`} ${esc(C.FOOTER)}${refund && s.Notes ? "<br>" + esc(s.Notes) : ""}</div>`;
 }
 const receiptDoc = (s, kind) => `<!doctype html><html><head><meta charset="utf-8"><title>${esc(s.Title)}</title><style>${kind === "80" ? RC80_CSS : A4_CSS}</style></head><body>${receiptHtml(s, kind)}</body></html>`;
 function printDoc(html) {
@@ -829,7 +866,7 @@ function refundDialog(s) {
       ${ls.map(l => `<tr><td>${esc(l.desc)}${l.serial ? `<div class="small muted">SN ${esc(l.serial)}</div>` : ""}</td><td class="r">${l.left}</td>
         <td class="r"><input class="qty" type="number" min="0" max="${l.left}" step="1" value="${l.left}" name="q${l.i}"></td>
         <td>${l.noStock ? `<span class="small muted">service</span>` : `<label class="chk" style="margin:0"><input type="checkbox" name="rs${l.i}" checked> Yes</label>`}</td></tr>`).join("")}</tbody></table>
-      <div class="grid2" style="margin-top:12px"><label>Refund by<select name="method">${[...new Set([...pays.map(p => p.method), ...SHOP_CFG.PAY_METHODS])].map(m => `<option>${esc(m)}</option>`).join("")}</select></label>
+      <div class="grid2" style="margin-top:12px"><label>Refund by<select name="method">${[...new Set([...pays.map(payName), ...payChoices()])].map(m => `<option>${esc(m)}</option>`).join("")}</select></label>
         <label>Reason<input type="text" name="reason" required autocomplete="off"></label></div>
       ${shopLocs().length > 1 ? `<label>Returned at (items back on the shelf there)<select name="loc">${locOptions(tillSettings().loc ? tillLoc() : s.LocRef || defLoc(), { shopsOnly: true })}</select></label>` : ""}
       <label class="chk"><input type="checkbox" name="print" checked> Print a refund slip (80mm)</label>`,
@@ -844,8 +881,8 @@ function refundDialog(s) {
       const totT = out.reduce((a, l) => a + toT(l.amount), 0), gst = out.reduce((a, l) => a + toT(l.gst), 0), ref = newRef(), no = nextReceiptNo(tillSettings().code || "R");
       const fields = { Title: no, SaleDate: today(), SaleTime: hhmm(new Date()), SoldBy: me(), Till: tillSettings().code || "", LocRef: f.loc || s.LocRef || defLoc(), CustomerName: s.CustomerName || "", CustomerPhone: s.CustomerPhone || "",
         HolderRef: s.HolderRef || "", LicenceNo: s.LicenceNo || "", ItemCount: out.reduce((a, l) => a + l.qty, 0), Total: totT / 100, GST: gst / 100, Discount: out.reduce((a, l) => a + toT(l.disc), 0) / 100, Change: 0,
-        PayMethod: f.method, Payments: JSON.stringify([{ method: f.method, amount: totT / 100, ref: "" }]), Lines: JSON.stringify(out.map(l => JSON.parse(JSON.stringify(l)))),
-        SaleStatus: "Refund", RefundOf: s.ClientRef, Notes: `Refund of ${s.Title}: ${f.reason}`, ClientRef: ref };
+        PayMethod: f.method, Payments: JSON.stringify([{ ...splitPayName(f.method), amount: totT / 100, ref: "" }]), Lines: JSON.stringify(out.map(l => JSON.parse(JSON.stringify(l)))),
+        SaleStatus: "Refund", RefundOf: s.ClientRef, GstFree: s.GstFree || "", Notes: `Refund of ${s.Title}: ${f.reason}`, ClientRef: ref };
       const r = shopMerge(LISTS.sales, ref, fields); shopIndex();
       await enqueue({ kind: "upsert", list: LISTS.sales, ref, label: `Refund ${no} · ${K(totT)}`, fields });
       const ctl = out.filter(l => l.control && l.control !== "None");
@@ -880,20 +917,21 @@ const sumTable = (title, m) => `<div><div class="subhead">${title}</div><table c
 function repTakings() {
   const ss = SHOP.sales.filter(inRange), add = (m, k, v) => m.set(k || "-", (m.get(k || "-") || 0) + v);
   const byPay = new Map(), byDept = new Map(), byWho = new Map(), byTill = new Map(), byLoc = new Map();
-  let tot = 0, gst = 0, disc = 0, nSales = 0, nRef = 0, refT = 0;
+  let tot = 0, gst = 0, disc = 0, nSales = 0, nRef = 0, refT = 0, nFree = 0, freeT = 0;
   for (const s of ss) {
     const t = toT(s.Total); tot += t; gst += toT(s.GST); disc += toT(s.Discount);
     if (s.SaleStatus === "Refund") { nRef++; refT += t; } else nSales++;
-    for (const p of salePays(s)) add(byPay, p.method, toT(p.amount) - (p.method === "Cash" ? toT(s.Change) : 0));
+    for (const p of salePays(s)) add(byPay, payName(p), toT(p.amount) - (p.method === "Cash" ? toT(s.Change) : 0));
+    if (s.GstFree === "Yes") { nFree++; freeT += t; }
     for (const l of saleLines(s)) add(byDept, l.dept, toT(l.amount));
     add(byWho, staffName(s.SoldBy), t); add(byTill, s.Till, t); add(byLoc, locName(s.LocRef), t);
   }
   $("#rep").innerHTML = repHead("Takings", period()) + `<div class="tiles">
       <div class="tile">Takings<b>${K(tot)}</b></div><div class="tile">GST included<b>${K(gst)}</b></div><div class="tile">Excluding GST<b>${K(tot - gst)}</b></div>
-      <div class="tile">Sales<b>${nSales}</b></div><div class="tile">Refunds<b>${nRef}${nRef ? ` <span class="small">${K(refT)}</span>` : ""}</b></div><div class="tile">Discounts given<b>${K(disc)}</b></div></div>
-    <div class="grid2">${sumTable("By payment method (cash after change)", byPay)}${sumTable("By department", byDept)}${shopLocs().length > 1 && !SHOP.rloc ? sumTable("By shop", byLoc) : ""}${sumTable("By staff", byWho)}${sumTable("By till", byTill)}</div>`;
-  wireRepButtons(() => downloadCsv(`Shop takings ${SHOP.from} to ${SHOP.to}.csv`, ["Receipt", "Date", "Time", "Shop", "Till", "Sold by", "Customer", "Licence no", "Status", "Paid by", "Total", "GST", "Excl GST", "Discount"],
-    ss.map(s => [s.Title, s.SaleDate, s.SaleTime, locName(s.LocRef), s.Till, staffName(s.SoldBy), s.CustomerName, s.LicenceNo, s.SaleStatus, s.PayMethod, kina(toT(s.Total)), kina(toT(s.GST)), kina(toT(s.Total) - toT(s.GST)), kina(toT(s.Discount))])));
+      <div class="tile">Sales<b>${nSales}</b></div><div class="tile">Refunds<b>${nRef}${nRef ? ` <span class="small">${K(refT)}</span>` : ""}</b></div><div class="tile">Discounts given<b>${K(disc)}</b></div>${nFree ? `<div class="tile">GST-free sales (s65A)<b>${nFree} <span class="small">${K(freeT)}</span></b></div>` : ""}</div>
+    <div class="grid2">${sumTable("By payment method and bank (cash after change)", byPay)}${sumTable("By department", byDept)}${shopLocs().length > 1 && !SHOP.rloc ? sumTable("By shop", byLoc) : ""}${sumTable("By staff", byWho)}${sumTable("By till", byTill)}</div>`;
+  wireRepButtons(() => downloadCsv(`Shop takings ${SHOP.from} to ${SHOP.to}.csv`, ["Receipt", "Date", "Time", "Shop", "Till", "Sold by", "Customer", "Licence no", "Status", "Paid by", "Total", "GST", "Excl GST", "Discount", "GST-free (s65A)"],
+    ss.map(s => [s.Title, s.SaleDate, s.SaleTime, locName(s.LocRef), s.Till, staffName(s.SoldBy), s.CustomerName, s.LicenceNo, s.SaleStatus, s.PayMethod, kina(toT(s.Total)), kina(toT(s.GST)), kina(toT(s.Total) - toT(s.GST)), kina(toT(s.Discount)), s.GstFree === "Yes" ? "Yes" : ""])));
 }
 function repByItem() {
   const admin = isAdmin(), m = new Map();
@@ -1009,7 +1047,14 @@ function nextDocNumber(docs, kind, ymdStr, prefix = "") {
   return prefix + docNo(ymdStr, n + 1);
 }
 const docLineAmtT = l => toT(l.price) * shNum(l.qty);
-function docTotals(lines, rate = 0.1) { let totalT = 0, gst = 0; for (const l of lines) { const a = docLineAmtT(l); totalT += a; gst += gstT(a, l.taxed !== false, rate); } return { totalT, gstT: gst }; }
+/* a line's amount: GST-inclusive, or without GST for a GST-free (s65A) buyer */
+const docAmtT = (l, gstFree, rate = 0.1) => gstFree ? exGstT(docLineAmtT(l), l.taxed !== false, rate) : docLineAmtT(l);
+function docTotals(lines, rate = 0.1, gstFree = false) {
+  let totalT = 0, gst = 0, off = 0;
+  for (const l of lines) { const a = docLineAmtT(l), g = gstT(a, l.taxed !== false, rate); if (gstFree) { totalT += a - g; off += g; } else { totalT += a; gst += g; } }
+  return { totalT, gstT: gst, gstOffT: off };
+}
+const isFree = d => d?.GstFree === "Yes";
 const docLines = d => { try { return JSON.parse(d?.Lines || "[]"); } catch { return []; } };
 /* one line of text for Xero: "Norinco ... - includes 2 × S&B 9MM ..., 1 × holster" */
 const docLineText = l => String(l.desc || "") + (l.includes?.length ? ` - includes ${l.includes.map(i => `${shNum(i.qty)} × ${i.desc}`).join(", ")}` : "");
@@ -1051,7 +1096,7 @@ function xeroRows(invoices, days, cfg = SHOP_CFG, optFor = () => "") {
     const common = { ...base, ...track(d.LocRef) };
     const addr = String(d.Address || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
     for (const l of docLines(d)) {
-      const taxed = l.taxed !== false, a = xeroAmounts(docLineAmtT(l), l.qty, taxed, rate, X.AMOUNTS);
+      const free = isFree(d), taxed = l.taxed !== false && !free, a = xeroAmounts(docAmtT(l, free, rate), l.qty, taxed, rate, X.AMOUNTS);
       row({ ...common, ContactName: d.CustomerName, EmailAddress: d.Email, POAddressLine1: addr.slice(0, -1).join(", ") || addr[0] || "", POCity: addr.length > 1 ? addr[addr.length - 1] : "",
         InvoiceNumber: d.Title, Reference: d.Reference || (d.FromNo ? `Quotation ${d.FromNo}` : ""), InvoiceDate: d.DocDate, DueDate: d.DueDate || d.DocDate,
         InventoryItemCode: "", Description: (a.folded ? `${shNum(l.qty)} × ` : "") + docLineText(l), Quantity: a.qty, UnitAmount: money2(a.unitT),
@@ -1167,6 +1212,7 @@ function pageDoc() {
         <div class="grid2"><label>Date<input type="date" data-d="DocDate" value="${esc(d.DocDate)}" ${ro || (E.isNew ? "" : "disabled")}></label>
           <label>${quote ? "Valid until" : "Due"}<input type="date" data-d="DueDate" value="${esc(d.DueDate)}" ${ro}></label></div>
         <label>Reference / order no<input type="text" data-d="Reference" value="${esc(d.Reference)}" ${ro}></label>
+        <div class="gstfree"><label class="chk" style="margin:0"><input type="checkbox" id="dFree" ${isFree(d) ? "checked" : ""} ${ro}> GST-free buyer (GST Act s65A)</label></div>
         <label>Notes (printed)<textarea data-d="Notes" rows="2" ${ro}>${esc(d.Notes)}</textarea></label>
         ${E.isNew ? `<p class="small muted">The number (${esc(nextDocNumber(SHOP.docs, d.Kind, d.DocDate))}) is given when it's saved.</p>` : ""}</div></div>
     <div class="card scancard"><h3>Lines</h3>
@@ -1186,11 +1232,13 @@ function pageDoc() {
         </tbody></table>` : `<div class="empty">No lines yet.</div>`}
       <div class="totals" style="max-width:360px;margin:12px 0 0 auto" id="dTot"></div></div>`;
   const dirty = () => { S.dirty = true; const b = $("#saveBtn"); if (b) b.hidden = false; };
-  const totals = () => { const t = docTotals(E.lines, SHOP_CFG.GST_RATE);
-    $("#dTot").innerHTML = `<div class="row"><span>Sub total</span><span>${K(t.totalT)}</span></div><div class="row muted"><span>${Math.round(SHOP_CFG.GST_RATE * 100)}% GST (inclusive)</span><span>${K(t.gstT)}</span></div>
+  const totals = () => { const t = docTotals(E.lines, SHOP_CFG.GST_RATE, isFree(d));
+    $("#dTot").innerHTML = `<div class="row"><span>Sub total</span><span>${K(t.totalT)}</span></div>${isFree(d) ? `<div class="row"><span>GST-free (s65A) - GST not charged</span><span>-${K(t.gstOffT)}</span></div>`
+      : `<div class="row muted"><span>${Math.round(SHOP_CFG.GST_RATE * 100)}% GST (inclusive)</span><span>${K(t.gstT)}</span></div>`}
       <div class="row grand"><span>${quote ? "Total" : "Invoice total"}</span><span>${K(t.totalT)}</span></div>`; };
   totals();
   $$("[data-d]").forEach(el => el.oninput = () => { d[el.dataset.d] = el.value; dirty(); });
+  if ($("#dFree")) $("#dFree").onchange = e => { d.GstFree = e.target.checked ? "Yes" : ""; dirty(); pageDoc(); };
   $$("[data-l]").forEach(el => el.oninput = () => {
     const l = E.lines[+el.dataset.l], f = el.dataset.f;
     if (f === "desc") l.desc = el.value;
@@ -1229,7 +1277,7 @@ function pageDoc() {
   $("#dPrint").onclick = () => { if (needSaved()) printDoc(docDocument(SHOP.docs.find(x => x.ClientRef === d.ClientRef) || d)); };
   $("#dCopy").onclick = () => {
     const kind = quote ? "Quote" : "Invoice", nd = blankDoc(kind);
-    for (const k of ["CustomerName", "Attn", "Address", "Phone", "Email", "HolderRef", "LicenceNo", "Notes", "LocRef"]) nd[k] = d[k] || nd[k] || "";
+    for (const k of ["CustomerName", "Attn", "Address", "Phone", "Email", "HolderRef", "LicenceNo", "Notes", "LocRef", "GstFree"]) nd[k] = d[k] || nd[k] || "";
     SHOP.edit = { key: "new-" + kind, isNew: true, d: nd, lines: JSON.parse(JSON.stringify(E.lines)), target: null };
     S.dirty = false; SHOP.keepEdit = true; location.hash = "#/shop/doc/new-" + kind;
   };
@@ -1251,8 +1299,8 @@ function pageDoc() {
 }
 /* the SharePoint row for a quotation / invoice */
 function docFields(d, lines) {
-  const t = docTotals(lines, SHOP_CFG.GST_RATE);
-  return { Title: d.Title, Kind: d.Kind, DocDate: d.DocDate, DueDate: d.DueDate || "", CustomerName: String(d.CustomerName || "").trim(), Attn: d.Attn || "", Address: d.Address || "",
+  const t = docTotals(lines, SHOP_CFG.GST_RATE, isFree(d));
+  return { Title: d.Title, Kind: d.Kind, GstFree: isFree(d) ? "Yes" : "", DocDate: d.DocDate, DueDate: d.DueDate || "", CustomerName: String(d.CustomerName || "").trim(), Attn: d.Attn || "", Address: d.Address || "",
     Phone: d.Phone || "", Email: String(d.Email || "").trim(), HolderRef: d.HolderRef || "", LicenceNo: d.LicenceNo || "", Reference: d.Reference || "", Notes: d.Notes || "", LocRef: d.LocRef || defLoc(),
     Lines: JSON.stringify(lines.map(l => ({ item: l.item || "", barcode: l.barcode || "", desc: String(l.desc || "").trim(), qty: shNum(l.qty), price: toT(l.price) / 100, taxed: l.taxed !== false,
       includes: (l.includes || []).map(x => ({ item: x.item, barcode: x.barcode, desc: x.desc, qty: shNum(x.qty) })) }))),
@@ -1290,7 +1338,7 @@ function payInvoice(d) {
         control: xi ? controlOf(xi) : "None", service: !xi || isService(xi), cost: shNum(xi?.Cost), serial: "", ptbNo: "", ptbDate: "", inv: true, pkg: true });
     }
   }
-  Object.assign(c, { holderRef: d.HolderRef || "", custName: d.CustomerName || "", custPhone: d.Phone || "", invRef: d.ClientRef, invNo: d.Title });
+  Object.assign(c, { holderRef: d.HolderRef || "", custName: d.CustomerName || "", custPhone: d.Phone || "", invRef: d.ClientRef, invNo: d.Title, gstFree: isFree(d) });
   const go = () => { SHOP.cart = c; saveCart(); S.dirty = false; location.hash = "#/shop"; };
   if (cart().lines.length) ask("The till already has a sale on it. Replace it with this invoice?", { title: "Take payment", yes: "Replace" }).then(ok => ok && go()); else go();
 }
@@ -1304,7 +1352,7 @@ const DOC_CSS = `@page{size:A4;margin:14mm}body{margin:0;font:12px/1.45 "Segoe U
   .terms{margin-top:18px}.terms td{padding:2px 6px 2px 0;vertical-align:top}.terms td:first-child{width:150px}.sig{margin-top:28px}.sig .line{width:220px;border-bottom:1px solid #000;height:46px}
   .paid{display:inline-block;border:2px solid #090;color:#090;font-weight:800;padding:4px 12px;margin-top:10px;transform:rotate(-3deg)}.ft{margin-top:24px;font-size:10.5px;color:#444}`;
 function docDocument(d) {
-  const C = SHOP_CFG, quote = d.Kind === "Quote", paid = d.DocStatus === "Paid", lines = docLines(d), t = docTotals(lines, C.GST_RATE);
+  const C = SHOP_CFG, quote = d.Kind === "Quote", paid = d.DocStatus === "Paid", lines = docLines(d), free = isFree(d), t = docTotals(lines, C.GST_RATE, free);
   const anyCtl = lines.some(l => [l.item, ...(l.includes || []).map(i => i.item)].some(r => r && controlOf(SHOP.byRef.get(r) || {}) !== "None"));
   const heading = quote ? `Quotation No. ${esc(d.Title)}` : `${paid ? "TAX INVOICE" : "PROFORMA INVOICE"} No. ${esc(d.Title)}`;
   const bank = [["Bank", shopText("BANK_NAME")], ["Account No.", shopText("BANK_ACCOUNT")], ["BSB No.", shopText("BANK_BSB")], ["Account Name", shopText("BANK_ACCOUNT_NAME")]].filter(x => x[1]);
@@ -1324,15 +1372,16 @@ function docDocument(d) {
     <table class="ln"><thead><tr><th style="width:28px"></th><th style="width:110px">Code</th><th>Description</th><th style="width:44px">Qty.</th><th style="width:95px" class="r">Unit Price</th><th style="width:105px" class="r">Amount Total</th></tr></thead><tbody>
       ${lines.map((l, i) => `<tr><td>${i + 1}.</td><td>${esc(l.barcode || "")}</td><td>${esc(l.desc)}${l.taxed === false ? " <i>(no GST)</i>" : ""}
           ${l.includes?.length ? `<div class="inc">Includes:<br>${l.includes.map(x => `${shNum(x.qty) * shNum(l.qty)} x ${esc(x.desc)}`).join("<br>")}</div>` : ""}</td>
-        <td class="r">${shNum(l.qty)}</td><td class="r">${kina(toT(l.price))}</td><td class="r">${kina(docLineAmtT(l))}</td></tr>`).join("")}</tbody></table>
-    <table class="tot"><tr><td>Sub Total</td><td class="r">${kina(t.totalT)}</td></tr><tr><td>${Math.round(C.GST_RATE * 100)}% GST</td><td class="r">(Inclusive) ${kina(t.gstT)}</td></tr>
+        <td class="r">${shNum(l.qty)}</td><td class="r">${kina(free ? Math.round(docAmtT(l, true, C.GST_RATE) / (shNum(l.qty) || 1)) : toT(l.price))}</td><td class="r">${kina(docAmtT(l, free, C.GST_RATE))}</td></tr>`).join("")}</tbody></table>
+    <table class="tot"><tr><td>Sub Total</td><td class="r">${kina(t.totalT)}</td></tr>${free ? `<tr><td colspan="2"><b>${esc(C.GST_FREE_NOTE)}</b></td></tr>`
+      : `<tr><td>${Math.round(C.GST_RATE * 100)}% GST</td><td class="r">(Inclusive) ${kina(t.gstT)}</td></tr>`}
       <tr class="g"><td>${quote ? "Total" : "Invoice Total"}</td><td class="r">K${kina(t.totalT)}</td></tr></table>
     ${paid ? `<div class="paid">PAID ${esc(fmtDate(d.PaidDate))}${d.SaleNo ? " · RECEIPT " + esc(d.SaleNo) : ""}</div>` : ""}
     ${d.Notes ? `<p style="margin-top:14px">${esc(d.Notes).replace(/\n/g, "<br>")}</p>` : ""}
     ${terms.length ? `<div class="terms"><b>${quote ? "TERMS &amp; CONDITIONS:" : "PAYMENT:"}</b>${tr(terms, "")}</div>` : ""}
     ${bank.length && !paid ? `<div class="terms"><b>Bank Details:</b>${tr(bank, "")}</div>` : ""}
     <div class="sig">For &amp; on behalf of<br>${esc(String(C.NAME).toUpperCase())}<div class="line"></div>${esc(staffName(d.PreparedBy))}<br>${esc(shopText("SIGN_TITLE"))}</div>
-    <div class="ft">Prices include GST at ${Math.round(C.GST_RATE * 100)}%.</div></body></html>`;
+    <div class="ft">${free ? "Prices shown without GST - GST-free supply." : `Prices include GST at ${Math.round(C.GST_RATE * 100)}%.`}</div></body></html>`;
 }
 
 /* =====================================================================
