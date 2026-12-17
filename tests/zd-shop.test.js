@@ -173,8 +173,8 @@ test("the Xero CSV has PSP HUB's columns and one row per invoice line", () => {
   const r = Object.fromEntries(XERO_HEAD.map((h, i) => [h, rows[0][i]]));
   assert.equal(r.ContactName, "Ivalisa Investments"); assert.equal(r.InvoiceNumber, "20201019-1"); assert.equal(r.Reference, "Quotation 20201013-1");
   assert.equal(r.POAddressLine1, "PO Box 684"); assert.equal(r.POCity, "Port Moresby NCD 121");
-  assert.equal(r.UnitAmount, "35000.00"); assert.equal(r.TaxAmount, "3181.82"); assert.equal(r.TaxType, "Tax on Sales"); assert.equal(r.AccountCode, "200"); assert.equal(r.Currency, "PGK");
-  assert.equal(rows[1][XERO_HEAD.indexOf("TaxType")], "Zero Rated");
+  assert.equal(r.UnitAmount, "35000.00"); assert.equal(r.TaxAmount, "3181.82"); assert.equal(r.TaxType, "GST SALES (10%)"); assert.equal(r.AccountCode, "200"); assert.equal(r.Currency, "PGK");
+  assert.equal(rows[1][XERO_HEAD.indexOf("TaxType")], "Tax Exempt");
   const csv = xeroCsv(rows);
   assert.ok(csv.startsWith("ContactName,EmailAddress,POAddressLine1,"));   // no byte-order mark
   assert.match(csv, /"Norinco \(SIG 226\) Semi-Auto Pistol, Calibre 9mm/);
@@ -270,7 +270,7 @@ test("s65A: the invoice keeps its GST, the buyer pays it less the GST they withh
   const pkg = [{ desc: "Services", qty: 1, price: 11000, taxed: true }], d = c.docTotals(pkg, 0.1, true);
   assert.equal(d.totalT, 1100000); assert.equal(d.withheldT, 100000); assert.equal(d.dueT, 1000000);
   const rows = c.xeroRows([{ Kind: "Invoice", Title: "20261218-1", CustomerName: "Dept of Defence", DocDate: "2026-12-18", GstFree: "Yes", Lines: JSON.stringify(pkg) }], [], c.SHOP_CFG);
-  assert.equal(rows[0][c.XERO_HEAD.indexOf("UnitAmount")], "11000.00"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxType")], "Tax on Sales"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxAmount")], "1000.00");
+  assert.equal(rows[0][c.XERO_HEAD.indexOf("UnitAmount")], "11000.00"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxType")], "GST SALES (10%)"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxAmount")], "1000.00");
 });
 
 test("EFTPOS asks which bank's machine; the bank shows on receipts and reports", () => {
@@ -303,7 +303,7 @@ test("till takings can go to Xero line by line, with receipt, code, serial, cust
   assert.equal(rows.length, 4);
   assert.equal(col("Quantity").join("|"), "3|2|1|-1");
   assert.equal(col("UnitAmount").join("|"), "11.00|80.00|22000.00|11.00");
-  assert.equal(col("TaxType").join("|"), "Tax on Sales|Tax on Sales|Tax on Sales|Tax on Sales");
+  assert.equal(col("TaxType").join("|"), "GST SALES (10%)|GST SALES (10%)|GST SALES (10%)|GST SALES (10%)");
   assert.equal(new Set(col("InvoiceNumber")).size, 1);
   assert.match(col("Description")[3], /Refund: Cleaning kit/);
   const sum = rows.reduce((a, r) => a + Number(r[XERO_HEAD.indexOf("Quantity")]) * Number(r[XERO_HEAD.indexOf("UnitAmount")]), 0);
