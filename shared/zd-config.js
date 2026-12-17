@@ -119,6 +119,8 @@ const ZD_RULES = {
      FOOTER            - last line of the receipt
      GST_RATE          - prices are GST-inclusive, as in MYOB
      PAY_METHODS       - the payment buttons at the till
+     PAY_BANKS         - methods where the till asks which bank (EFTPOS: BSP / Kina Bank)
+     GST_FREE_NOTE     - the wording for a GST-free (s65A) buyer's receipt or invoice
      CONTROL_BY_DEPT   - departments whose items need a licence holder:
                            "Firearm" = holder + serial no + Permit to Buy
                            "Licence" = holder with a current licence
@@ -141,6 +143,8 @@ const ZD_SHOP = {
   FOOTER:  "Thank you for your business",
   GST_RATE: 0.10,
   PAY_METHODS: ["Cash", "EFTPOS", "Bank transfer", "Cheque"],
+  PAY_BANKS: { EFTPOS: ["BSP", "Kina Bank"] },   // the bank's machine is chosen for these methods (e.g. add "Bank transfer": ["BSP", "Kina Bank"])
+  GST_FREE_NOTE: "GST-free supply - GST Act s65A",  // printed for a GST-free buyer, with their exemption certificate no
   CONTROL_BY_DEPT: { Firearms: "Firearm", Ammo: "Licence", Magazine: "Licence" },
   SERVICE_DEPTS: ["Service 01", "ID"],
   LICENCE_RULE: "block",

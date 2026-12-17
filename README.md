@@ -225,6 +225,12 @@ per shop and warehouse; a till sells from its own shop. So two tills, or a till 
 **Each computer is a till** with its own code (T1, T2 …) and its shop, set under *Till settings*; it starts every receipt number
 (T1-261206-001). Sales made offline wait on the computer and are sent in order, like everything else.
 
+**Paying:** for EFTPOS the till asks which bank's machine took it (BSP or Kina Bank, `PAY_BANKS`), and the bank
+shows on the receipt, refunds and the takings report. A **GST-free buyer (GST Act s65A)** is ticked on the payment
+screen (or on a quotation / invoice) with their exemption certificate number: the GST comes off the total, the
+receipt or invoice says it's a GST-free supply with the certificate no, the sale is logged, and it goes to Xero as
+zero-rated.
+
 **Prices** include GST (10%), costs exclude it, as in MYOB. Money is worked in toea, so totals never drift. Only the
 roles in `DISCOUNT_ROLES` (Admin) can change a price or give a discount at the till. The shop's name, address, phone,
 **TIN** and GST number in `ZD_SHOP` print on every tax invoice (taken from ZD's own letterhead).

@@ -254,3 +254,26 @@ test("label barcodes: real retail barcodes print as EAN-13, ZD's own codes as Co
   assert.equal(c.eanCheck("695788380026"), "2");
   assert.equal(c.labelBarcode(""), null);
 });
+
+/* ---------------- GST-free buyers (s65A) and EFTPOS banks ---------------- */
+test("a GST-free (s65A) buyer pays the price without its GST", () => {
+  const c = vm.createContext({});
+  vm.runInContext(fs.readFileSync(__dirname + "/../shared/zd-shop.js", "utf8") + "\n;this.cartTotals = cartTotals; this.docTotals = docTotals; this.payChoices = payChoices; this.payName = payName; this.splitPayName = splitPayName; this.xeroRows = xeroRows; this.XERO_HEAD = XERO_HEAD; this.SHOP_CFG = SHOP_CFG;", c);
+  const lines = [{ priceT: 8800, qty: 2, discT: 0, taxed: true }, { priceT: 44000, qty: 1, discT: 0, taxed: false }];
+  const normal = c.cartTotals(lines, 0.1), free = c.cartTotals(lines, 0.1, true);
+  assert.equal(normal.totalT, 17600 + 44000); assert.equal(normal.gstT, 1600);
+  assert.equal(free.totalT, 16000 + 44000); assert.equal(free.gstT, 0); assert.equal(free.gstOffT, 1600);
+  const pkg = [{ desc: "Norinco package", qty: 1, price: 35000, taxed: true }];
+  assert.equal(c.docTotals(pkg, 0.1, true).totalT, 3181818);
+  const rows = c.xeroRows([{ Kind: "Invoice", Title: "20261217-1", CustomerName: "Dept of Defence", DocDate: "2026-12-17", GstFree: "Yes", GstCertNo: "65A-123", Lines: JSON.stringify(pkg) }], [], c.SHOP_CFG);
+  assert.equal(rows[0][c.XERO_HEAD.indexOf("UnitAmount")], "31818.18"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxType")], "Zero Rated"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxAmount")], "0.00");
+});
+
+test("EFTPOS asks which bank's machine; the bank shows on receipts and reports", () => {
+  const c = vm.createContext({});
+  vm.runInContext(fs.readFileSync(__dirname + "/../shared/zd-shop.js", "utf8") + "\n;this.payChoices = payChoices; this.payName = payName; this.splitPayName = splitPayName;", c);
+  assert.equal(c.payChoices().join("|"), "Cash|EFTPOS · BSP|EFTPOS · Kina Bank|Bank transfer|Cheque");
+  assert.equal(c.payName({ method: "EFTPOS", bank: "Kina Bank" }), "EFTPOS · Kina Bank");
+  assert.equal(c.payName({ method: "Cash" }), "Cash");
+  assert.equal(JSON.stringify(c.splitPayName("EFTPOS · BSP")), JSON.stringify({ method: "EFTPOS", bank: "BSP" }));
+});
