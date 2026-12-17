@@ -153,12 +153,13 @@ const ZD_SHOP = {
   QUOTE_VALID_DAYS: 30,                  // "Valid for" on quotations
   INVOICE_DUE_DAYS: 7,                   // due date on invoices
   // Xero export (draft invoices from a CSV, the same columns as PSP HUB). Check these against ZD's Xero.
-  //   ACCOUNT_CODE - sales account in ZD's chart of accounts     TAX_GST / TAX_NONE - Xero's tax type names
+  //   ACCOUNT_CODE - sales account in ZD's chart of accounts     TAX_GST / TAX_NONE - ZD's Xero tax rate names, exactly as set up
+  //                (sales use "GST SALES (10%)", no-GST items "Tax Exempt"; "GST PUR (10%)" is for purchases, not used here)
   //   AMOUNTS      - "Inclusive" (choose "Tax inclusive" when importing) or "Exclusive"
   //   CASH_CONTACT - the Xero contact each day's till takings go to
   //   TRACKING_NAME - Xero tracking category for the shop (each location's "Xero option", or its name);
   //                   "" for none. The category and its options must already exist in ZD's Xero.
-  XERO: { ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
+  XERO: { ACCOUNT_CODE: "200", TAX_GST: "GST SALES (10%)", TAX_NONE: "Tax Exempt", AMOUNTS: "Inclusive", CURRENCY: "PGK",
           CASH_CONTACT: "Cash Sales", TRACKING_NAME: "Location", TRACKING_OPTION: "",
           TILL_DETAIL: "Detail" }   // till takings to Xero: "Detail" (a line per item sold) or "Department" (one line per department)
 };

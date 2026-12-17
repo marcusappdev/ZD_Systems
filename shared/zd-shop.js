@@ -60,7 +60,7 @@ const SHOP_CFG = Object.assign({
   QUOTE_VALID_DAYS: 30, INVOICE_DUE_DAYS: 7,
   XERO: {}
 }, typeof ZD_SHOP === "object" ? ZD_SHOP : {});
-SHOP_CFG.XERO = Object.assign({ ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
+SHOP_CFG.XERO = Object.assign({ ACCOUNT_CODE: "200", TAX_GST: "GST SALES (10%)", TAX_NONE: "Tax Exempt", AMOUNTS: "Inclusive", CURRENCY: "PGK",
   CASH_CONTACT: "Cash Sales", TRACKING_NAME: "", TRACKING_OPTION: "" }, SHOP_CFG.XERO || {});
 if (typeof LISTS === "object") Object.assign(LISTS, { items: L("Items"), sales: L("Sales"), moves: L("StockMoves"), quotes: L("Quotes"), locations: L("Locations") });
 
