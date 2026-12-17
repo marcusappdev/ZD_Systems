@@ -231,6 +231,11 @@ screen (or on a quotation / invoice): the GST comes off the total, the
 receipt or invoice says it's a GST-free supply, the sale is logged, and it goes to Xero as
 zero-rated.
 
+**Till takings to Xero:** each shop's day goes as one draft invoice to Cash Sales (POS-date). On the Xero export
+tab choose **Line by line** (the default: a line for every item sold or refunded, with the receipt no and time,
+item and code, serial and PTB, discount, customer and licence, GST-free, and how it was paid) or **Summary by
+department**. Both give the same total. The default is `ZD_SHOP.XERO.TILL_DETAIL`.
+
 **Prices** include GST (10%), costs exclude it, as in MYOB. Money is worked in toea, so totals never drift. Only the
 roles in `DISCOUNT_ROLES` (Admin) can change a price or give a discount at the till. The shop's name, address, phone,
 **TIN** and GST number in `ZD_SHOP` print on every tax invoice (taken from ZD's own letterhead).

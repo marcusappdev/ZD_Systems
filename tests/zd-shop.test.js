@@ -8,9 +8,9 @@ const vm = require("node:vm");
 // zd-shop.js is a browser script; load it into a sandbox and pick out what we test.
 const ctx = vm.createContext({});
 vm.runInContext(fs.readFileSync(__dirname + "/../shared/zd-shop.js", "utf8") +
-  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG, nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap, grnLinesCostT, grnUnits });", ctx);
+  "\n;Object.assign(this, { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan, SHOP_CFG, nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, tillDayDetail, XERO_HEAD, stockMap, inTransitMap, grnLinesCostT, grnUnits });", ctx);
 const { toT, kina, K, bcKey, gstT, cartTotals, controlOf, isService, onHandMap, payState, receiptNo, licenceCheck, parseExport, itemFromExport, importPlan,
-  nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, XERO_HEAD, stockMap, inTransitMap, grnLinesCostT, grnUnits } = ctx;
+  nextDocNumber, docTotals, docLineText, xeroAmounts, xeroRows, xeroCsv, tillDayLines, tillDayDetail, XERO_HEAD, stockMap, inTransitMap, grnLinesCostT, grnUnits } = ctx;
 
 test("money is kept in toea and shown as kina", () => {
   assert.equal(toT("1,234.50"), 123450);
@@ -276,4 +276,33 @@ test("EFTPOS asks which bank's machine; the bank shows on receipts and reports",
   assert.equal(c.payName({ method: "EFTPOS", bank: "Kina Bank" }), "EFTPOS · Kina Bank");
   assert.equal(c.payName({ method: "Cash" }), "Cash");
   assert.equal(JSON.stringify(c.splitPayName("EFTPOS · BSP")), JSON.stringify({ method: "EFTPOS", bank: "BSP" }));
+});
+
+/* ---------------- till takings to Xero line by line ---------------- */
+test("till takings can go to Xero line by line, with receipt, code, serial, customer and payment", () => {
+  const sales = [
+    { Title: "CS1-261217-002", SaleDate: "2026-12-17", SaleTime: "12:40", SaleStatus: "Completed", CustomerName: "Department of Defence", LicenceNo: "C 677", GstFree: "Yes",
+      Payments: JSON.stringify([{ method: "EFTPOS", bank: "BSP", amount: 22160 }]),
+      Lines: JSON.stringify([{ desc: "BA-10 Flashlight", barcode: "6957883800262", dept: "Flashlight", qty: 2, price: 80, amount: 160, taxed: false, gstFree: true },
+        { desc: ".22LR Ranger", barcode: "12", dept: "Firearms", qty: 1, price: 22000, amount: 22000, taxed: false, serial: "0001-23456", ptbNo: "PTB 4411" }]) },
+    { Title: "CS1-261217-001", SaleDate: "2026-12-17", SaleTime: "09:05", SaleStatus: "Completed", Payments: JSON.stringify([{ method: "Cash", amount: 33 }]),
+      Lines: JSON.stringify([{ desc: "Cleaning kit", dept: "Accessories", qty: 3, price: 11, disc: 0, amount: 33, taxed: true }]) },
+    { Title: "CS1-261217-003", SaleDate: "2026-12-17", SaleTime: "15:00", SaleStatus: "Refund", Payments: JSON.stringify([{ method: "Cash", amount: -11 }]),
+      Lines: JSON.stringify([{ desc: "Cleaning kit", dept: "Accessories", qty: -1, price: 11, amount: -11, taxed: true }]) },
+    { Title: "CS1-261217-009", SaleDate: "2026-12-17", SaleStatus: "Completed", SourceRef: "inv1", Lines: JSON.stringify([{ desc: "Paid invoice", dept: "Firearms", qty: 1, amount: 900, taxed: true }]) }];
+  const det = tillDayDetail(sales, "2026-12-17");
+  assert.equal(det.length, 4);
+  assert.equal(det[0].receipt, "CS1-261217-001");                       // in time order; the invoice payment is left out
+  assert.match(det[2].text, /CS1-261217-002 12:40 · \.22LR Ranger · code 12 · SN 0001-23456 · PTB 4411 · Department of Defence \(licence C 677\) · GST-free s65A · paid EFTPOS · BSP/);
+  const rows = xeroRows([], [{ date: "2026-12-17", lines: tillDayLines(sales, "2026-12-17"), detail: det }], ctx.SHOP_CFG);
+  const col = h => rows.map(r => r[XERO_HEAD.indexOf(h)]);
+  assert.equal(rows.length, 4);
+  assert.equal(col("Quantity").join("|"), "3|2|1|-1");
+  assert.equal(col("UnitAmount").join("|"), "11.00|80.00|22000.00|11.00");
+  assert.equal(col("TaxType").join("|"), "Tax on Sales|Zero Rated|Zero Rated|Tax on Sales");
+  assert.equal(new Set(col("InvoiceNumber")).size, 1);
+  assert.match(col("Description")[3], /Refund: Cleaning kit/);
+  const sum = rows.reduce((a, r) => a + Number(r[XERO_HEAD.indexOf("Quantity")]) * Number(r[XERO_HEAD.indexOf("UnitAmount")]), 0);
+  assert.equal(sum.toFixed(2), "22182.00");                                // same total as the department summary
+  assert.equal(tillDayLines(sales, "2026-12-17").reduce((a, r) => a + r.amountT, 0), 2218200);
 });

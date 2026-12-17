@@ -1067,7 +1067,7 @@ const XERO_HEAD = ["ContactName", "EmailAddress", "POAddressLine1", "POCity", "P
 function xeroAmounts(amountT, qty, taxed, rate, mode) {
   const taxT = gstT(amountT, taxed, rate), base = mode === "Exclusive" ? amountT - taxT : amountT;
   qty = shNum(qty);
-  if (qty > 0 && base % qty === 0) return { qty, unitT: base / qty, taxT, folded: false };
+  if (qty && base % qty === 0) return { qty, unitT: base / qty || 0, taxT, folded: false };   // a refund goes as a minus quantity
   return { qty: 1, unitT: base, taxT, folded: true };
 }
 const money2 = t => (Math.round(t) / 100).toFixed(2);
@@ -1084,6 +1084,24 @@ function tillDayLines(sales, date, loc = "", defLoc = "") {
     }
   }
   return [...m.values()].filter(r => r.amountT).sort((a, b) => a.dept.localeCompare(b.dept));
+}
+/* The same day, line by line: every item sold or refunded, with its receipt, code, serial and customer */
+function tillDayDetail(sales, date, loc = "", defLoc = "") {
+  const out = [];
+  const sorted = sales.filter(s => s.SaleDate === date && s.SaleStatus !== "Voided" && !s.SourceRef && (!loc || (s.LocRef || defLoc) === loc))
+    .sort((a, b) => String(a.SaleTime || "").localeCompare(String(b.SaleTime || "")) || String(a.Title).localeCompare(String(b.Title), undefined, { numeric: true }));
+  for (const s of sorted) {
+    const pays = salePays(s).map(payName).filter(Boolean), refund = s.SaleStatus === "Refund";
+    for (const l of saleLines(s)) {
+      const a = toT(l.amount); if (!a) continue;
+      const text = [s.Title + (s.SaleTime ? " " + s.SaleTime : ""), (refund ? "Refund: " : "") + (l.desc || "Item"), l.barcode ? "code " + l.barcode : "",
+        l.serial ? "SN " + l.serial : "", l.ptbNo ? (/^ptb/i.test(l.ptbNo) ? "" : "PTB ") + l.ptbNo : "", toT(l.disc) ? "less " + kina(Math.abs(toT(l.disc))) : "",
+        s.CustomerName ? s.CustomerName + (s.LicenceNo ? " (licence " + s.LicenceNo + ")" : "") : "", s.GstFree === "Yes" ? "GST-free s65A" : "",
+        pays.length ? "paid " + pays.join(" + ") : ""].filter(Boolean).join(" · ");
+      out.push({ receipt: s.Title, dept: l.dept || "Other", qty: shNum(l.qty) || 1, amountT: a, taxed: !!l.taxed, text });
+    }
+  }
+  return out;
 }
 /* rows for the CSV: one per invoice line, then one per department for each shop's day of till sales.
    optFor(locRef) gives the shop's Xero tracking option (the location's own, or its name). */
@@ -1103,7 +1121,11 @@ function xeroRows(invoices, days, cfg = SHOP_CFG, optFor = () => "") {
         TaxType: taxed ? X.TAX_GST : X.TAX_NONE, TaxAmount: money2(a.taxT) });
     }
   }
-  for (const day of days) for (const r of day.lines) {
+  for (const day of days) if (day.detail) for (const r of day.detail) {
+    const a = xeroAmounts(r.amountT, r.qty, r.taxed, rate, X.AMOUNTS);
+    row({ ...base, ...track(day.loc), ContactName: X.CASH_CONTACT, InvoiceNumber: `POS-${day.date.replace(/-/g, "")}${day.code ? "-" + day.code : ""}`, Reference: `${day.name ? day.name + " " : "Shop "}till sales ${day.date}`,
+      InvoiceDate: day.date, DueDate: day.date, Description: (a.folded ? `${r.qty} × ` : "") + r.text + ` [${r.dept}]`, Quantity: a.qty, UnitAmount: money2(a.unitT), TaxType: r.taxed ? X.TAX_GST : X.TAX_NONE, TaxAmount: money2(a.taxT) });
+  } else for (const r of day.lines) {
     const a = xeroAmounts(r.amountT, 1, r.taxed, rate, X.AMOUNTS), common = { ...base, ...track(day.loc) };
     row({ ...common, ContactName: X.CASH_CONTACT, InvoiceNumber: `POS-${day.date.replace(/-/g, "")}${day.code ? "-" + day.code : ""}`, Reference: `${day.name ? day.name + " " : "Shop "}till sales ${day.date}`, InvoiceDate: day.date, DueDate: day.date,
       Description: `Till sales ${day.date}${day.name ? " " + day.name : ""} - ${r.dept}${r.taxed ? "" : " (no GST)"}`, Quantity: 1, UnitAmount: money2(a.unitT), TaxType: r.taxed ? X.TAX_GST : X.TAX_NONE, TaxAmount: money2(a.taxT) });
@@ -1396,29 +1418,32 @@ function pageXero() {
   // one draft per shop per day
   const many = shopLocs().length > 1, dl = defLoc();
   const keys = [...new Set(SHOP.sales.filter(s => inR(s.SaleDate) && !s.SourceRef && s.SaleStatus !== "Voided").map(s => `${s.SaleDate}|${s.LocRef || dl}`))].sort();
+  if (!SHOP.xmode) { try { SHOP.xmode = localStorage.getItem("zdXeroTill") || ""; } catch {} SHOP.xmode ||= X.TILL_DETAIL || "Detail"; }
+  const detail = SHOP.xmode !== "Department";
   const dayRow = (date, loc) => SHOP.docs.find(x => x.Kind === "TillDay" && x.DocDate === date && (x.LocRef || dl) === loc);
   const days = keys.map(k => { const [date, loc] = k.split("|"), lo = locOf(loc);
-      return { key: k, date, loc, name: many ? lo?.Title || "" : "", code: many ? String(lo?.LocCode || "").toUpperCase() : "", lines: tillDayLines(SHOP.sales, date, loc, dl), done: dayRow(date, loc)?.XeroExported || "" }; })
+      return { key: k, date, loc, name: many ? lo?.Title || "" : "", code: many ? String(lo?.LocCode || "").toUpperCase() : "", lines: tillDayLines(SHOP.sales, date, loc, dl), detail: detail ? tillDayDetail(SHOP.sales, date, loc, dl) : null, done: dayRow(date, loc)?.XeroExported || "" }; })
     .filter(x => x.lines.length && (SHOP.xshow || !x.done));
   const optFor = loc => locOf(loc)?.XeroOption || locName(loc);
   SHOP.xsel ||= {};
   const sel = (k, done) => SHOP.xsel[k] ?? !done;          // ticked unless already exported
   $("#shopBody").innerHTML = `<div class="bar"><label style="margin:0">From<input type="date" id="xf" value="${esc(SHOP.xfrom)}"></label><label style="margin:0">To<input type="date" id="xt" value="${esc(SHOP.xto)}"></label>
-      <label class="chk" style="margin:0;align-self:flex-end"><input type="checkbox" id="xs" ${SHOP.xshow ? "checked" : ""}> Show ones already exported</label><span class="grow"></span>
+      <label class="chk" style="margin:0;align-self:flex-end"><input type="checkbox" id="xs" ${SHOP.xshow ? "checked" : ""}> Show ones already exported</label><label style="margin:0">Till takings<select id="xm"><option value="Detail" ${detail ? "selected" : ""}>Line by line (every item, receipt, serial)</option><option value="Department" ${detail ? "" : "selected"}>Summary by department</option></select></label><span class="grow"></span>
       <button class="btn primary" type="button" id="xGo">Download for Xero</button></div>
     <div class="banner info">Makes a CSV that Xero imports as <b>draft</b> invoices, as PSP HUB does. In Xero: <b>Sales → Invoices → Import</b>, choose the file, and when asked how amounts are entered choose
       <b>${X.AMOUNTS === "Exclusive" ? "Tax exclusive" : "Tax inclusive"}</b>. Check the drafts in Xero, then approve them. Each day's till takings go as one invoice to <b>${esc(X.CASH_CONTACT)}</b>
-      (POS-date${many ? "-shop code, one per shop" : ""}), by department; sales that paid an invoice are left out of it, because the invoice itself goes. Account code <b>${esc(X.ACCOUNT_CODE)}</b>, tax types "${esc(X.TAX_GST)}" / "${esc(X.TAX_NONE)}"${X.TRACKING_NAME ? `, tracking category "<b>${esc(X.TRACKING_NAME)}</b>" with each shop's option (${shopLocs().map(l => esc(optFor(l.ClientRef))).join(", ") || "add the shops under Locations"}) - these must already exist in Xero` : ""} (ZD_SHOP.XERO in zd-config.js).</div>
+      (POS-date${many ? "-shop code, one per shop" : ""}), ${detail ? "with a line for every item sold or refunded (receipt no and time, item and code, serial and PTB, discount, customer and licence, GST-free, how it was paid)" : "with one line per department"}; sales that paid an invoice are left out of it, because the invoice itself goes. Account code <b>${esc(X.ACCOUNT_CODE)}</b>, tax types "${esc(X.TAX_GST)}" / "${esc(X.TAX_NONE)}"${X.TRACKING_NAME ? `, tracking category "<b>${esc(X.TRACKING_NAME)}</b>" with each shop's option (${shopLocs().map(l => esc(optFor(l.ClientRef))).join(", ") || "add the shops under Locations"}) - these must already exist in Xero` : ""} (ZD_SHOP.XERO in zd-config.js).</div>
     <div class="card"><h3>Invoices</h3>${invs.length ? `<table class="rows"><thead><tr><th></th><th>Invoice</th><th>Date</th>${many ? "<th>Shop</th>" : ""}<th>Customer</th><th>Status</th><th class="r">Total</th><th>Exported</th></tr></thead><tbody>
       ${invs.map(d => `<tr><td><input type="checkbox" data-x="i:${esc(d.ClientRef)}" ${sel("i:" + d.ClientRef, d.XeroExported) ? "checked" : ""}></td>
         <td class="mono"><a href="#/shop/doc/${encodeURIComponent(d.ClientRef)}">${esc(d.Title)}</a></td><td>${esc(fmtDate(d.DocDate))}</td>${many ? `<td>${esc(locName(d.LocRef))}</td>` : ""}<td>${esc(d.CustomerName)}</td><td>${esc(docState(d))}</td>
         <td class="r">${K(toT(d.Total))}</td><td>${d.XeroExported ? esc(fmtDate(d.XeroExported)) : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">No invoices to export in these dates.</div>`}</div>
-    <div class="card"><h3>Till takings (one draft invoice per day)</h3>${days.length ? `<table class="rows"><thead><tr><th></th><th>Day</th>${many ? "<th>Shop</th>" : ""}<th>Departments</th><th class="r">Takings</th><th>Exported</th></tr></thead><tbody>
+    <div class="card"><h3>Till takings (one draft invoice per day)</h3>${days.length ? `<table class="rows"><thead><tr><th></th><th>Day</th>${many ? "<th>Shop</th>" : ""}<th>${detail ? "Lines" : "Departments"}</th><th class="r">Takings</th><th>Exported</th></tr></thead><tbody>
       ${days.map(x => `<tr><td><input type="checkbox" data-x="d:${esc(x.key)}" ${sel("d:" + x.key, x.done) ? "checked" : ""}></td><td>${esc(fmtDate(x.date))} <span class="small muted mono">POS-${x.date.replace(/-/g, "")}${x.code ? "-" + esc(x.code) : ""}</span></td>${many ? `<td>${esc(x.name)}</td>` : ""}
-        <td class="small">${x.lines.map(r => `${esc(r.dept)}${r.taxed ? "" : " (no GST)"} ${K(r.amountT)}`).join(" · ")}</td><td class="r">${K(x.lines.reduce((a, r) => a + r.amountT, 0))}</td><td>${x.done ? esc(fmtDate(x.done)) : ""}</td></tr>`).join("")}</tbody></table>`
+        <td class="small">${detail ? `${x.detail.length} line${x.detail.length === 1 ? "" : "s"} from ${new Set(x.detail.map(r => r.receipt)).size} receipt${new Set(x.detail.map(r => r.receipt)).size === 1 ? "" : "s"} · ` : ""}${x.lines.map(r => `${esc(r.dept)}${r.taxed ? "" : " (no GST)"} ${K(r.amountT)}`).join(" · ")}</td><td class="r">${K(x.lines.reduce((a, r) => a + r.amountT, 0))}</td><td>${x.done ? esc(fmtDate(x.done)) : ""}</td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">No till takings to export in these dates.</div>`}</div>`;
   $("#xf").onchange = e => { SHOP.xfrom = e.target.value || SHOP.xfrom; pageXero(); };
   $("#xt").onchange = e => { SHOP.xto = e.target.value || SHOP.xto; pageXero(); };
+  $("#xm").onchange = e => { SHOP.xmode = e.target.value; try { localStorage.setItem("zdXeroTill", SHOP.xmode); } catch {} pageXero(); };
   $("#xs").onchange = e => { SHOP.xshow = e.target.checked; SHOP.xsel = {}; pageXero(); };
   $$("[data-x]").forEach(cb => cb.onchange = () => { SHOP.xsel[cb.dataset.x] = cb.checked; });
   $("#xGo").onclick = async () => {
