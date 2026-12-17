@@ -226,14 +226,15 @@ per shop and warehouse; a till sells from its own shop. So two tills, or a till 
 (T1-261206-001). Sales made offline wait on the computer and are sent in order, like everything else.
 
 **Paying:** for EFTPOS the till asks which bank's machine took it (BSP or Kina Bank, `PAY_BANKS`), and the bank
-shows on the receipt, refunds and the takings report. A **GST-free buyer (GST Act s65A)** is ticked on the payment
-screen (or on a quotation / invoice): the GST comes off the total, the
-receipt or invoice says it's a GST-free supply, the sale is logged, and it goes to Xero as
-zero-rated.
+shows on the receipt, refunds and the takings report. A buyer who **withholds the GST under GST Act s65A** (e.g. a government department) is ticked on the payment
+screen (or on a quotation / invoice). The invoice is still the full price with GST (K11,000 with K1,000 GST),
+then shows "Less: GST withheld under Section 65A (K1,000)" and the amount payable (K10,000), which is all the
+till asks for; the buyer pays the GST to IRC. The sale is logged, the takings report shows the GST withheld and
+what was received, and Xero gets the full invoice with GST as normal.
 
 **Till takings to Xero:** each shop's day goes as one draft invoice to Cash Sales (POS-date). On the Xero export
 tab choose **Line by line** (the default: a line for every item sold or refunded, with the receipt no and time,
-item and code, serial and PTB, discount, customer and licence, GST-free, and how it was paid) or **Summary by
+item and code, serial and PTB, discount, customer and licence, s65A GST withheld, and how it was paid) or **Summary by
 department**. Both give the same total. The default is `ZD_SHOP.XERO.TILL_DETAIL`.
 
 **Prices** include GST (10%), costs exclude it, as in MYOB. Money is worked in toea, so totals never drift. Only the
