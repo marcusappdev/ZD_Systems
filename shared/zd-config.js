@@ -159,5 +159,6 @@ const ZD_SHOP = {
   //   TRACKING_NAME - Xero tracking category for the shop (each location's "Xero option", or its name);
   //                   "" for none. The category and its options must already exist in ZD's Xero.
   XERO: { ACCOUNT_CODE: "200", TAX_GST: "Tax on Sales", TAX_NONE: "Zero Rated", AMOUNTS: "Inclusive", CURRENCY: "PGK",
-          CASH_CONTACT: "Cash Sales", TRACKING_NAME: "Location", TRACKING_OPTION: "" }
+          CASH_CONTACT: "Cash Sales", TRACKING_NAME: "Location", TRACKING_OPTION: "",
+          TILL_DETAIL: "Detail" }   // till takings to Xero: "Detail" (a line per item sold) or "Department" (one line per department)
 };
