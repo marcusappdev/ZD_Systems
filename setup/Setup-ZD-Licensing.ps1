@@ -181,7 +181,7 @@ Ensure-Field $IT "ClientRef" "Text" -Indexed
 $SA = "${Prefix}Sales"
 Ensure-List $SA "GenericList" "Shop sales and refunds - one row per receipt (ZD Shop point of sale)"
 Set-TitleName $SA "Receipt no"
-foreach ($c in "SaleTime","SoldBy","Till","CustomerName","CustomerPhone","LicenceNo","PayMethod","SaleStatus","SourceRef","GstFree","GstCertNo") { Ensure-Field $SA $c "Text" }
+foreach ($c in "SaleTime","SoldBy","Till","CustomerName","CustomerPhone","LicenceNo","PayMethod","SaleStatus","SourceRef","GstFree") { Ensure-Field $SA $c "Text" }
 foreach ($c in "ItemCount","Total","GST","Discount","Change") { Ensure-Field $SA $c "Number" }
 foreach ($c in "Lines","Payments","Notes") { Ensure-Field $SA $c "Note" }
 Ensure-Field $SA "SaleDate" "Text" -Indexed      # the Sales screen and reports search by date
@@ -208,7 +208,7 @@ Ensure-List $QU "GenericList" "Shop quotations, invoices and stock transfers (ZD
 Set-TitleName $QU "Number"
 foreach ($c in "Kind","DueDate","CustomerName","Attn","Phone","Email","LicenceNo","Reference","DocStatus","FromRef","FromNo",
                "InvoiceRef","InvoiceNo","SaleRef","SaleNo","PaidDate","PreparedBy","XeroExported",
-               "LocRef","FromLoc","ToLoc","ReceivedDate","ReceivedBy","GstFree","GstCertNo") { Ensure-Field $QU $c "Text" }
+               "LocRef","FromLoc","ToLoc","ReceivedDate","ReceivedBy","GstFree") { Ensure-Field $QU $c "Text" }
 foreach ($c in "Total","GST") { Ensure-Field $QU $c "Number" }
 foreach ($c in "Address","Lines","Notes") { Ensure-Field $QU $c "Note" }
 Ensure-Field $QU "DocDate" "Text" -Indexed

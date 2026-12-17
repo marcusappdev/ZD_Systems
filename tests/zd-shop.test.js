@@ -265,7 +265,7 @@ test("a GST-free (s65A) buyer pays the price without its GST", () => {
   assert.equal(free.totalT, 16000 + 44000); assert.equal(free.gstT, 0); assert.equal(free.gstOffT, 1600);
   const pkg = [{ desc: "Norinco package", qty: 1, price: 35000, taxed: true }];
   assert.equal(c.docTotals(pkg, 0.1, true).totalT, 3181818);
-  const rows = c.xeroRows([{ Kind: "Invoice", Title: "20261217-1", CustomerName: "Dept of Defence", DocDate: "2026-12-17", GstFree: "Yes", GstCertNo: "65A-123", Lines: JSON.stringify(pkg) }], [], c.SHOP_CFG);
+  const rows = c.xeroRows([{ Kind: "Invoice", Title: "20261217-1", CustomerName: "Dept of Defence", DocDate: "2026-12-17", GstFree: "Yes", Lines: JSON.stringify(pkg) }], [], c.SHOP_CFG);
   assert.equal(rows[0][c.XERO_HEAD.indexOf("UnitAmount")], "31818.18"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxType")], "Zero Rated"); assert.equal(rows[0][c.XERO_HEAD.indexOf("TaxAmount")], "0.00");
 });
 

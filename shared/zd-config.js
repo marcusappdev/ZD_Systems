@@ -144,7 +144,7 @@ const ZD_SHOP = {
   GST_RATE: 0.10,
   PAY_METHODS: ["Cash", "EFTPOS", "Bank transfer", "Cheque"],
   PAY_BANKS: { EFTPOS: ["BSP", "Kina Bank"] },   // the bank's machine is chosen for these methods (e.g. add "Bank transfer": ["BSP", "Kina Bank"])
-  GST_FREE_NOTE: "GST-free supply - GST Act s65A",  // printed for a GST-free buyer, with their exemption certificate no
+  GST_FREE_NOTE: "GST-free supply - GST Act s65A",  // printed on a GST-free buyer's receipt or invoice
   CONTROL_BY_DEPT: { Firearms: "Firearm", Ammo: "Licence", Magazine: "Licence" },
   SERVICE_DEPTS: ["Service 01", "ID"],
   LICENCE_RULE: "block",
