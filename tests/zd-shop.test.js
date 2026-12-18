@@ -310,3 +310,25 @@ test("till takings can go to Xero line by line, with receipt, code, serial, cust
   assert.equal(sum.toFixed(2), "22182.00");                                // same total as the department summary
   assert.equal(tillDayLines(sales, "2026-12-17").reduce((a, r) => a + r.amountT, 0), 2218200);
 });
+
+/* ---------------- Xero: one invoice per receipt (ZD's sample, 18 Dec) ---------------- */
+test("till takings can go one invoice per receipt, in ZD's sample layout (made-up customers)", () => {
+  const sales = [
+    { Title: "T1-261214-004", SaleDate: "2026-12-14", SaleTime: "10:15", SaleStatus: "Completed", CustomerName: "Test BUYER", LicenceNo: "900001", Payments: JSON.stringify([{ method: "Cash", amount: 1350 }]),
+      Lines: JSON.stringify([{ desc: "9mm FIOCCHI FMJ 115gr", barcode: "762344058009", dept: "Ammo", qty: 3, price: 450, amount: 1350, gst: 122.73, taxed: true }]) },
+    { Title: "T1-261214-001", SaleDate: "2026-12-14", SaleTime: "09:02", SaleStatus: "Completed", Payments: JSON.stringify([{ method: "EFTPOS", amount: 99 }]),
+      Lines: JSON.stringify([{ desc: "OMITAC Backpack,  NAVY GREEN", barcode: "661", dept: "Bags Backp", qty: 1, price: 99, amount: 99, gst: 9, taxed: true }]) },
+    { Title: "T1-261214-009", SaleDate: "2026-12-14", SaleTime: "16:00", SaleStatus: "Refund", CustomerName: "Sample CUSTOMER", LicenceNo: "900002", Payments: JSON.stringify([{ method: "Cash", amount: -44 }]),
+      Lines: JSON.stringify([{ desc: "12G RIO No. 4 Cartridge", barcode: "8435101630351", dept: "Ammo", qty: -2, price: 22, amount: -44, gst: -4, taxed: true }]) }];
+  const day = { date: "2026-12-14", code: "RET", loc: "RET", lines: tillDayLines(sales, "2026-12-14"), detail: tillDayDetail(sales, "2026-12-14"), receipts: true };
+  const cfg = { ...ctx.SHOP_CFG, XERO: { ...ctx.SHOP_CFG.XERO, TRACKING_NAME: "Location" } }, rows = xeroRows([], [day], cfg, () => "Retail Shop"), col = h => rows.map(r => r[XERO_HEAD.indexOf(h)]);
+  assert.equal(col("ContactName").join("|"), "Cash Sales|Test BUYER (licence 900001)|Sample CUSTOMER (licence 900002)");
+  assert.equal(col("InvoiceNumber").join("|"), "T1-261214-001|T1-261214-004|T1-261214-009");
+  assert.equal(col("Reference").join("|"), "POS-20261214-RET|POS-20261214-RET|POS-20261214-RET");
+  assert.equal(col("InvoiceDate").join("|"), "14/12/2026|14/12/2026|14/12/2026");
+  assert.equal(col("Description")[1], "9mm FIOCCHI FMJ 115gr · code 762344058009 · paid Cash [Ammo]");
+  assert.equal(col("Quantity").join("|"), "1|3|2");                    // the refund: positive quantity ...
+  assert.equal(col("UnitAmount").join("|"), "99.00|450.00|-22.00");    // ... negative price, so Xero makes a credit note
+  assert.equal(col("TaxAmount").join("|"), "9.00|122.73|-4.00");
+  assert.equal(col("TaxType")[0], "GST SALES (10%)"); assert.equal(col("TrackingOption1")[0], "Retail Shop");
+});

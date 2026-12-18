@@ -232,10 +232,12 @@ then shows "Less: GST withheld under Section 65A (K1,000)" and the amount payabl
 till asks for; the buyer pays the GST to IRC. The sale is logged, the takings report shows the GST withheld and
 what was received, and Xero gets the full invoice with GST as normal.
 
-**Till takings to Xero:** each shop's day goes as one draft invoice to Cash Sales (POS-date). On the Xero export
-tab choose **Line by line** (the default: a line for every item sold or refunded, with the receipt no and time,
-item and code, serial and PTB, discount, customer and licence, s65A GST withheld, and how it was paid) or **Summary by
-department**. Both give the same total. The default is `ZD_SHOP.XERO.TILL_DETAIL`.
+**Till takings to Xero:** on the Xero export tab, **Till takings** has three choices. **One invoice per receipt**
+(the default, matching ZD's sample file): the customer and licence no is the Xero contact (Cash Sales if not
+named), the receipt no is the invoice no, POS-date-shop code is the reference, and each item is a line (code,
+serial and PTB, discount, s65A GST withheld, how it was paid, department); a refund goes as a credit note.
+**One invoice per day, line by line**, or **one invoice per day, by department** (to Cash Sales). Dates go as
+DD/MM/YYYY (`ZD_SHOP.XERO.DATE_FORMAT`); the default choice is `ZD_SHOP.XERO.TILL_DETAIL`.
 
 **Prices** include GST (10%), costs exclude it, as in MYOB. Money is worked in toea, so totals never drift. Only the
 roles in `DISCOUNT_ROLES` (Admin) can change a price or give a discount at the till. The shop's name, address, phone,

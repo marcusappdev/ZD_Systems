@@ -161,5 +161,6 @@ const ZD_SHOP = {
   //                   "" for none. The category and its options must already exist in ZD's Xero.
   XERO: { ACCOUNT_CODE: "200", TAX_GST: "GST SALES (10%)", TAX_NONE: "Tax Exempt", AMOUNTS: "Inclusive", CURRENCY: "PGK",
           CASH_CONTACT: "Cash Sales", TRACKING_NAME: "Location", TRACKING_OPTION: "",
-          TILL_DETAIL: "Detail" }   // till takings to Xero: "Detail" (a line per item sold) or "Department" (one line per department)
+          TILL_DETAIL: "Receipt",    // till takings: "Receipt" (an invoice per receipt, customer as contact), "Detail" (a day, line by line) or "Department"
+          DATE_FORMAT: "DD/MM/YYYY" }  // as ZD's Xero takes them; "YYYY-MM-DD" to send ISO dates
 };
