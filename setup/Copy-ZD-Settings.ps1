@@ -24,8 +24,8 @@
 #  first, so the production lists exist.
 #
 #  SIGNING IN (two sign-ins):
-#    - Production first: a code is shown - open https://microsoft.com/devicelogin
-#      in your INCOGNITO window, type the code, sign in as admin@zdlicensing.com.
+#    - Production first: a browser opens - choose "Use another account" and
+#      sign in as admin@zdlicensing.com (NOT your Concept account).
 #    - Then the POC: a browser window opens - sign in as mscully@concept.com.pg.
 #
 #  NEEDS: PowerShell 7 and PnP.PowerShell (the same set-up as before).
@@ -57,10 +57,10 @@ function Skip($text) { Write-Host "  --  $text (already there)" -ForegroundColor
 Import-Module PnP.PowerShell
 
 # ---------------------------------------------------------------------
-# Production first, WITHOUT -ReturnConnection: with it, PnP hides the device code
-# (the code message is swallowed into the variable), so nothing appears to happen.
-Pause-Step "SIGN IN 1 of 2 - production (a code is shown: type it at microsoft.com/devicelogin in the INCOGNITO window, as admin@zdlicensing.com)"
-Connect-PnPOnline -Url $ZdUrl -DeviceLogin -ClientId $ZdClientId -Tenant $ZdTenantId
+# Production first. A browser window opens: the ZD Licensing tenant's security defaults
+# block the device-code sign-in (error 530035), so this is a normal browser sign-in.
+Pause-Step "SIGN IN 1 of 2 - production (a browser opens: choose 'Use another account' and sign in as admin@zdlicensing.com - NOT your Concept account)"
+Connect-PnPOnline -Url $ZdUrl -Interactive -ClientId $ZdClientId -Tenant $ZdTenantId
 $zd = Get-PnPConnection
 Ok "Signed in to $ZdUrl"
 

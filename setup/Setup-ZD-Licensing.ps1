@@ -16,10 +16,10 @@
 #
 #  TWO SITES: set $Target below before running.
 #    "PROD" - ZD Systems' own tenant "ZD Licensing" (zdlicensing.com),
-#             site /sites/ZD_Licensing. Sign in as admin@zdlicensing.com.
-#             It shows a code instead of opening a browser: type the code at
-#             https://microsoft.com/devicelogin in your INCOGNITO window, so
-#             you can't sign in to Concept by mistake.
+#             site /sites/ZD_Licensing. A browser opens: choose "Use another
+#             account" and sign in as admin@zdlicensing.com - NOT your Concept
+#             account. (The device-code sign-in is now blocked by the tenant's
+#             security defaults, error 530035.)
 #    "POC"  - the proof of concept on Concept Group's tenant, /sites/ZD_POC.
 #  -Prefix stays "ZD_".
 #
@@ -38,7 +38,7 @@ if ($Target -eq "PROD") {
     $ClientId    = "3cbf3f36-92ac-4c16-aa2a-0cb4f4d813ec"   # PnP app "PnP PowerShell (ZD)" in ZD Licensing
     $Owner       = "admin@zdlicensing.com"
     $TenantId    = "ef15f83d-1d72-4f90-9b2a-3b14266ddd25"
-    $DeviceLogin = $true                                    # code typed in the Incognito window
+    $PickAccount = "admin@zdlicensing.com"
 } elseif ($Target -eq "POC") {
     $TenantName  = "conceptcompg"
     $SitePath    = "/sites/ZD_POC"
@@ -46,7 +46,7 @@ if ($Target -eq "PROD") {
     $ClientId    = "38ab6537-f037-49a3-9837-af7aab9b5ca1"   # your PnP app registration (Concept)
     $Owner       = "mscully@concept.com.pg"
     $TenantId    = "ea9e105c-2df6-47ef-a8e3-b4aa1d788423"
-    $DeviceLogin = $false
+    $PickAccount = "mscully@concept.com.pg"
 } else { throw "Set `$Target to PROD or POC at the top of the script" }
 $Prefix      = "ZD_"
 $OfficeGroup = "ZD Licensing Office"
@@ -65,10 +65,10 @@ function Skip($text) { Write-Host "  --  $text (already there)" -ForegroundColor
 
 Import-Module PnP.PowerShell
 
-# Sign in to a SharePoint address: PROD shows a code for the Incognito window, POC opens the browser
+# Sign in to a SharePoint address in the browser. Pick the right account!
 function Connect-ZD($url) {
-    if ($DeviceLogin) { Connect-PnPOnline -Url $url -DeviceLogin -ClientId $ClientId -Tenant $TenantId }
-    else              { Connect-PnPOnline -Url $url -Interactive -ClientId $ClientId }
+    Write-Host "  A browser opens: sign in as $PickAccount (choose 'Use another account' if it offers a different one)" -ForegroundColor Yellow
+    Connect-PnPOnline -Url $url -Interactive -ClientId $ClientId -Tenant $TenantId
 }
 
 Write-Host ""
