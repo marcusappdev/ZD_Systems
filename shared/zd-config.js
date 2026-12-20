@@ -21,7 +21,7 @@ const ZD_SITES = {
   prod: {
     LABEL:     "ZD Licensing",
     HOSTS:     ["app.zdlicensing.com"],                      // addresses that open this site by default
-    CLIENT_ID: "<<ZD Licensing SPA client ID>>",             // Entra app "ZD Licensing" in the ZD Licensing tenant (not registered yet)
+    CLIENT_ID: "a63b8958-0b2d-4979-b535-2858eecabfec",       // Entra app "ZD Licensing" (SPA) in the ZD Licensing tenant
     TENANT_ID: "ef15f83d-1d72-4f90-9b2a-3b14266ddd25",       // ZD Licensing (zdlicensing.com)
     SP_HOST:   "zdlicensing.sharepoint.com",
     SITE_PATH: "/sites/ZD_Licensing",
