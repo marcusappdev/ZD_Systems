@@ -20,9 +20,11 @@ Parameters:
     Default: au.anthropic.claude-haiku-4-5-20251001-v1:0
     Description: Bedrock inference profile. au. keeps the pages in Australian regions.
   AllowedOrigin:
-    Type: String
+    Type: CommaDelimitedList
     Default: https://marcusappdev.github.io
-    Description: The web address ZD Licensing is served from (no trailing slash, no /ZD_Systems)
+    Description: >-
+      The web address(es) ZD Licensing is served from, comma-separated (no trailing slash,
+      no /ZD_Systems). Production: https://app.zdlicensing.com,https://marcusappdev.github.io
 
 Resources:
   ReaderRole:
@@ -130,7 +132,7 @@ Resources:
       Name: !Sub ${AWS::StackName}-api
       ProtocolType: HTTP
       CorsConfiguration:
-        AllowOrigins: [ !Ref AllowedOrigin ]
+        AllowOrigins: !Ref AllowedOrigin
         AllowMethods: [ POST, OPTIONS ]
         AllowHeaders: [ authorization, content-type ]
         MaxAge: 3600

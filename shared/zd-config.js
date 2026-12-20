@@ -1,10 +1,14 @@
 /* =====================================================================
    ZD Licensing - the ONLY file that changes between tenants.
 
-   Proof of concept: runs on Concept Group's tenant (site /sites/ZD_POC).
-   To move it to ZD Systems' own SharePoint later, give the new tenant its
-   own copy of this file (new CLIENT_ID, TENANT_ID, SP_HOST, SITE_PATH) and
-   run setup/Setup-ZD-Licensing.ps1 against the new site. No code changes.
+   Two sites, one copy of the app (chosen below in ZD_SITES):
+     prod - ZD Systems' own tenant "ZD Licensing" (zdlicensing.com), site
+            /sites/ZD_Licensing. Used at https://app.zdlicensing.com/
+     poc  - the proof of concept on Concept Group's tenant, /sites/ZD_POC.
+            Used at https://marcusappdev.github.io/ZD_Systems/
+   Testers can switch with ?env=prod or ?env=poc on the address (remembered
+   on that computer until ?env=auto). Each site keeps its own offline data,
+   so the two never mix.
 
    While CLIENT_ID starts with "<<" the app runs in DEMO mode: no Microsoft
    sign-in, nothing read from or saved to SharePoint (data stays in this
@@ -13,22 +17,75 @@
    This repository is PUBLIC: IDs and addresses only. Never put licence
    holders, photos, staff details or passwords anywhere in this repo.
    ===================================================================== */
+const ZD_SITES = {
+  prod: {
+    LABEL:     "ZD Licensing",
+    HOSTS:     ["app.zdlicensing.com"],                      // addresses that open this site by default
+    CLIENT_ID: "<<ZD Licensing SPA client ID>>",             // Entra app "ZD Licensing" in the ZD Licensing tenant (not registered yet)
+    TENANT_ID: "ef15f83d-1d72-4f90-9b2a-3b14266ddd25",       // ZD Licensing (zdlicensing.com)
+    SP_HOST:   "zdlicensing.sharepoint.com",
+    SITE_PATH: "/sites/ZD_Licensing",
+    FACE_API:  "",                                           // zd-face-api-prod Function URL (not created yet)
+    READ_API:  ""                                            // zd-reader-prod stack ReadUrl (not created yet)
+  },
+  poc: {
+    LABEL:     "ZD Licensing POC (Concept)",
+    HOSTS:     ["marcusappdev.github.io"],
+    CLIENT_ID: "35593863-9ae0-4018-8dcc-a82a44e59c51",       // Entra app "ZD Licensing" (SPA) in Concept Group
+    TENANT_ID: "ea9e105c-2df6-47ef-a8e3-b4aa1d788423",       // Concept Group (POC)
+    SP_HOST:   "conceptcompg.sharepoint.com",
+    SITE_PATH: "/sites/ZD_POC",
+    FACE_API:  "https://fffkbkm4phzo7ivupypwqq4xbq0razio.lambda-url.ap-southeast-2.on.aws/",   // zd-face-api (Concept-RPYC-POC account, Sydney)
+    READ_API:  "https://ig5e5gddil.execute-api.ap-southeast-2.amazonaws.com/read"             // zd-reader stack (Concept-RPYC-POC account, Sydney)
+  }
+};
+
+/* Which site this page uses: ?env=prod / ?env=poc (kept on this computer),
+   ?env=auto to forget it; otherwise by the address (HOSTS above); otherwise POC. */
+const ZD_ENV = (() => {
+  const ls = typeof localStorage !== "undefined" ? localStorage : null;
+  let pick = null;
+  try {
+    const q = typeof location !== "undefined" ? new URLSearchParams(location.search).get("env") : null;
+    if (q === "auto") ls && ls.removeItem("zd-env");
+    else if (q && ZD_SITES[q]) ls && ls.setItem("zd-env", q);
+    pick = (ls && ls.getItem("zd-env")) || null;
+  } catch {}
+  const host = typeof location !== "undefined" ? location.hostname : "";
+  const byHost = Object.keys(ZD_SITES).find(k => ZD_SITES[k].HOSTS.includes(host)) || "poc";
+  const name = pick && ZD_SITES[pick] ? pick : byHost;
+  return { name, switched: name !== byHost, site: ZD_SITES[name] };
+})();
+
 const ZD_TENANT = {
-  CLIENT_ID: "35593863-9ae0-4018-8dcc-a82a44e59c51",    // Entra app "ZD Licensing" (SPA)
-  TENANT_ID: "ea9e105c-2df6-47ef-a8e3-b4aa1d788423",    // Concept Group (POC)
-  SP_HOST:   "conceptcompg.sharepoint.com",
-  SITE_PATH: "/sites/ZD_POC"
+  CLIENT_ID: ZD_ENV.site.CLIENT_ID,
+  TENANT_ID: ZD_ENV.site.TENANT_ID,
+  SP_HOST:   ZD_ENV.site.SP_HOST,
+  SITE_PATH: ZD_ENV.site.SITE_PATH
 };
 
 /* Face recognition service (aws/zd-face-api). Leave "" in DEMO mode.
    Outside DEMO mode the app will not open without it: the face check at
-   sign-in is mandatory. */
-const ZD_FACE_API = "https://fffkbkm4phzo7ivupypwqq4xbq0razio.lambda-url.ap-southeast-2.on.aws/";   // zd-face-api (Concept-RPYC-POC account, Sydney)
+   sign-in is mandatory. Set per site in ZD_SITES (FACE_API). */
+const ZD_FACE_API = ZD_ENV.site.FACE_API;
 
-/* Back-capture "Read automatically" service (aws/zd-reader, CloudFormation stack
-   "zd-reader"). Paste the stack's ReadUrl output here, then set ZD_RULES.AUTO_READ
-   to true. "" = not set up. This is ZD's own stack - never DPM's dpm-reader address. */
-const ZD_READ_API = "https://ig5e5gddil.execute-api.ap-southeast-2.amazonaws.com/read";   // zd-reader stack (Concept-RPYC-POC account, Sydney)
+/* Back-capture "Read automatically" service (aws/zd-reader, CloudFormation stacks
+   "zd-reader" (POC) and "zd-reader-prod"). Set per site in ZD_SITES (READ_API),
+   then set ZD_RULES.AUTO_READ to true. "" = not set up. These are ZD's own
+   stacks - never DPM's dpm-reader address. */
+const ZD_READ_API = ZD_ENV.site.READ_API;
+
+/* A tester who switched site with ?env= sees a small reminder in the corner. */
+if (ZD_ENV.switched && typeof document !== "undefined") {
+  document.addEventListener("DOMContentLoaded", () => {
+    const b = document.createElement("div"), st = document.createElement("style");
+    b.id = "zdEnvTag"; st.textContent = "@media print{#zdEnvTag{display:none!important}}";
+    document.head.appendChild(st);
+    b.textContent = `Site: ${ZD_ENV.site.LABEL} (switched) - add ?env=auto to the address to go back`;
+    b.style.cssText = "position:fixed;left:8px;bottom:8px;z-index:9999;background:#b45309;color:#fff;font:12px system-ui;padding:4px 8px;border-radius:4px;pointer-events:none";
+    document.body.appendChild(b);
+  });
+}
 
 /* =====================================================================
    Branding and names

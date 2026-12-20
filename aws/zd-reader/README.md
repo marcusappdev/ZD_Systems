@@ -42,7 +42,7 @@ It's the same pattern as DPM's `dpm-reader`, but ZD has **its own stack**. That 
 
    Wait for `Successfully created/updated stack - zd-reader`, which takes about 2 minutes.
 
-   > Use the stack name **`zd-reader`** exactly. Never run this with `--stack-name dpm-reader`, because that would overwrite DPM's service.
+   > Use the stack name **`zd-reader`** exactly (production: **`zd-reader-prod`**, see the main README). Never run this with `--stack-name dpm-reader`, because that would overwrite DPM's service.
 
 4. Get the address:
 
@@ -78,7 +78,7 @@ After it's merged, open **Back-capture**, load a set, choose its kind and click 
 | *the reading service is busy* | Either the API's 1-a-second limit was hit, or Bedrock's shared 50-a-minute limit was (DPM may be reading at the same time). Wait a moment and click again. |
 | *AccessDeniedException … model* | Bedrock access for the account has changed. Check **Bedrock > Model catalog > Claude Haiku 4.5**. |
 | *ValidationException … model identifier is invalid* | Check that **ModelId** is `au.anthropic.claude-haiku-4-5-20251001-v1:0`. |
-| The button does nothing, and the browser console shows **CORS** | **AllowedOrigin** must be exactly `https://marcusappdev.github.io`, with no slash and no `/ZD_Systems`. |
+| The button does nothing, and the browser console shows **CORS** | **AllowedOrigin** must be exactly `https://marcusappdev.github.io` (production `zd-reader-prod`: `https://app.zdlicensing.com,https://marcusappdev.github.io`), with no slash and no `/ZD_Systems`. |
 | Nothing works in AWS at all | The monthly spend limit was reached and the account is paused. See *Account and cost* above. |
 
 - **Error details:** CloudShell:
