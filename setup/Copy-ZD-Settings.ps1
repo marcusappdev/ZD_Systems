@@ -24,9 +24,9 @@
 #  first, so the production lists exist.
 #
 #  SIGNING IN (two sign-ins):
-#    - POC: a browser window opens - sign in as mscully@concept.com.pg.
-#    - Production: a code is shown - open https://microsoft.com/devicelogin
+#    - Production first: a code is shown - open https://microsoft.com/devicelogin
 #      in your INCOGNITO window, type the code, sign in as admin@zdlicensing.com.
+#    - Then the POC: a browser window opens - sign in as mscully@concept.com.pg.
 #
 #  NEEDS: PowerShell 7 and PnP.PowerShell (the same set-up as before).
 #  If a step shows red text, stop and send Claude a screenshot.
@@ -57,13 +57,16 @@ function Skip($text) { Write-Host "  --  $text (already there)" -ForegroundColor
 Import-Module PnP.PowerShell
 
 # ---------------------------------------------------------------------
-Pause-Step "SIGN IN 1 of 2 - the POC (a browser opens: sign in as mscully@concept.com.pg)"
+# Production first, WITHOUT -ReturnConnection: with it, PnP hides the device code
+# (the code message is swallowed into the variable), so nothing appears to happen.
+Pause-Step "SIGN IN 1 of 2 - production (a code is shown: type it at microsoft.com/devicelogin in the INCOGNITO window, as admin@zdlicensing.com)"
+Connect-PnPOnline -Url $ZdUrl -DeviceLogin -ClientId $ZdClientId -Tenant $ZdTenantId
+$zd = Get-PnPConnection
+Ok "Signed in to $ZdUrl"
+
+Pause-Step "SIGN IN 2 of 2 - the POC (a browser opens: sign in as mscully@concept.com.pg)"
 $poc = Connect-PnPOnline -Url $PocUrl -Interactive -ClientId $PocClientId -ReturnConnection
 Ok "Signed in to $PocUrl"
-
-Pause-Step "SIGN IN 2 of 2 - production (a code is shown: type it at microsoft.com/devicelogin in the INCOGNITO window, as admin@zdlicensing.com)"
-$zd = Connect-PnPOnline -Url $ZdUrl -DeviceLogin -ClientId $ZdClientId -Tenant $ZdTenantId -ReturnConnection
-Ok "Signed in to $ZdUrl"
 
 # The settings worth copying from a row: only these columns, and only when they have a value
 function Pick-Values($item, $columns) {
