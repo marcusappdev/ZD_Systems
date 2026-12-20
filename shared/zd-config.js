@@ -26,7 +26,7 @@ const ZD_SITES = {
     SP_HOST:   "zdlicensing.sharepoint.com",
     SITE_PATH: "/sites/ZD_Licensing",
     FACE_API:  "https://tocpbrezoob2rhekzju5r4wex40dwsib.lambda-url.ap-southeast-2.on.aws/",   // zd-face-api-prod (Concept-RPYC-POC account, Sydney)
-    READ_API:  ""                                            // zd-reader-prod stack ReadUrl (not created yet)
+    READ_API:  "https://nriqrbo240.execute-api.ap-southeast-2.amazonaws.com/read"             // zd-reader-prod stack (Concept-RPYC-POC account, Sydney)
   },
   poc: {
     LABEL:     "ZD Licensing POC (Concept)",
