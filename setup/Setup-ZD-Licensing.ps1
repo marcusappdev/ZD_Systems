@@ -2,7 +2,7 @@
 #  ZD Licensing - set up the SharePoint site, lists and libraries
 #
 #  WHAT IT DOES (it pauses before each step - press Enter to go on):
-#    1. Creates the site /sites/ZD_POC (private, no Microsoft 365 group)
+#    1. Creates the site ($SitePath below - private, no Microsoft 365 group)
 #       - skipped if it exists
 #    2. Creates the lists:  ZD_Holders, ZD_Licences, ZD_Firearms (old), ZD_Staff, ZD_Activity, ZD_Codes,
 #       and for the Shop (point of sale): ZD_Locations, ZD_Items, ZD_Sales, ZD_StockMoves, ZD_Quotes
@@ -14,9 +14,14 @@
 #  SAFE TO RE-RUN: every step checks first and skips what already exists
 #  (missing columns are added to lists that are already there).
 #
-#  LATER, FOR ZD SYSTEMS' OWN TENANT: change the five settings below
-#  ($TenantName, $SitePath, $ClientId, $Owner, $TenantId), run it again
-#  there, then give zd-config.js the new values. -Prefix stays "ZD_".
+#  TWO SITES: set $Target below before running.
+#    "PROD" - ZD Systems' own tenant "ZD Licensing" (zdlicensing.com),
+#             site /sites/ZD_Licensing. Sign in as admin@zdlicensing.com.
+#             It shows a code instead of opening a browser: type the code at
+#             https://microsoft.com/devicelogin in your INCOGNITO window, so
+#             you can't sign in to Concept by mistake.
+#    "POC"  - the proof of concept on Concept Group's tenant, /sites/ZD_POC.
+#  -Prefix stays "ZD_".
 #
 #  NEEDS: PowerShell 7 and PnP.PowerShell (the same set-up as before).
 #  If a step shows red text, stop and send Claude a screenshot.
@@ -24,11 +29,25 @@
 
 $ErrorActionPreference = "Stop"
 
-$TenantName  = "conceptcompg"
-$SitePath    = "/sites/ZD_POC"
-$ClientId    = "38ab6537-f037-49a3-9837-af7aab9b5ca1"   # your PnP app registration
-$Owner       = "mscully@concept.com.pg"
-$TenantId    = "ea9e105c-2df6-47ef-a8e3-b4aa1d788423"
+$Target      = "PROD"      # "PROD" (ZD Licensing tenant) or "POC" (Concept Group)
+
+if ($Target -eq "PROD") {
+    $TenantName  = "zdlicensing"
+    $SitePath    = "/sites/ZD_Licensing"
+    $SiteTitle   = "ZD Licensing"
+    $ClientId    = "3cbf3f36-92ac-4c16-aa2a-0cb4f4d813ec"   # PnP app "PnP PowerShell (ZD)" in ZD Licensing
+    $Owner       = "admin@zdlicensing.com"
+    $TenantId    = "ef15f83d-1d72-4f90-9b2a-3b14266ddd25"
+    $DeviceLogin = $true                                    # code typed in the Incognito window
+} elseif ($Target -eq "POC") {
+    $TenantName  = "conceptcompg"
+    $SitePath    = "/sites/ZD_POC"
+    $SiteTitle   = "ZD Licensing (POC)"
+    $ClientId    = "38ab6537-f037-49a3-9837-af7aab9b5ca1"   # your PnP app registration (Concept)
+    $Owner       = "mscully@concept.com.pg"
+    $TenantId    = "ea9e105c-2df6-47ef-a8e3-b4aa1d788423"
+    $DeviceLogin = $false
+} else { throw "Set `$Target to PROD or POC at the top of the script" }
 $Prefix      = "ZD_"
 $OfficeGroup = "ZD Licensing Office"
 
@@ -46,20 +65,29 @@ function Skip($text) { Write-Host "  --  $text (already there)" -ForegroundColor
 
 Import-Module PnP.PowerShell
 
+# Sign in to a SharePoint address: PROD shows a code for the Incognito window, POC opens the browser
+function Connect-ZD($url) {
+    if ($DeviceLogin) { Connect-PnPOnline -Url $url -DeviceLogin -ClientId $ClientId -Tenant $TenantId }
+    else              { Connect-PnPOnline -Url $url -Interactive -ClientId $ClientId }
+}
+
+Write-Host ""
+Write-Host "  Target: $Target  ->  https://$TenantName.sharepoint.com$SitePath" -ForegroundColor Yellow
+
 # ---------------------------------------------------------------------
 Pause-Step "STEP 1 of 4 - Create the site $SitePath (you'll be asked to sign in)"
-Connect-PnPOnline -Url $AdminUrl -Interactive -ClientId $ClientId
+Connect-ZD $AdminUrl
 $site = $null
 try { $site = Get-PnPTenantSite -Identity $SiteUrl -ErrorAction Stop } catch { $site = $null }
 if ($site) {
     Skip "Site $SiteUrl"
 } else {
     Write-Host "  Creating the site - this can take a minute or two..."
-    New-PnPSite -Type TeamSiteWithoutMicrosoft365Group -Title "ZD Licensing (POC)" -Url $SiteUrl -Owner $Owner -Wait | Out-Null
+    New-PnPSite -Type TeamSiteWithoutMicrosoft365Group -Title $SiteTitle -Url $SiteUrl -Owner $Owner -Wait | Out-Null
     Ok "Site created: $SiteUrl"
 }
 
-Connect-PnPOnline -Url $SiteUrl -Interactive -ClientId $ClientId
+Connect-ZD $SiteUrl
 
 # Helpers ---------------------------------------------------------------
 function Ensure-List($name, $template, $description) {
@@ -244,7 +272,7 @@ Add-PnPGroupMember -Group $OfficeGroup -LoginName $Owner | Out-Null
 Ok "Added $Owner to $OfficeGroup"
 
 Write-Host ""
-Write-Host "All done. Put these into shared/zd-config.js (by pull request):" -ForegroundColor Cyan
+Write-Host "All done. shared/zd-config.js (ZD_SITES) should already hold these values:" -ForegroundColor Cyan
 Write-Host "  TENANT_ID: `"$TenantId`""
 Write-Host "  SP_HOST:   `"$TenantName.sharepoint.com`""
 Write-Host "  SITE_PATH: `"$SitePath`""

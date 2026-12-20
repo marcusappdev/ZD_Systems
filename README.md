@@ -245,14 +245,100 @@ roles in `DISCOUNT_ROLES` (Admin) can change a price or give a discount at the t
 
 **Receipt printer (80mm):** in the print window choose the receipt printer, *Margins: None*, headers and footers off.
 
-## Moving to ZD Systems' own SharePoint
+## Production: ZD Systems' own tenant (ZD Licensing)
 
-1. In ZD's tenant: run the setup script (change its five settings at the top), create the
-   Entra app as above, and point a face service at the new tenant (`TENANT_ID`, `CLIENT_ID`).
-2. Give the new tenant its own `shared/zd-config.js` values. No code changes.
-3. Move the data: export the lists and the two libraries from the POC site and import them
-   into the new site. Face records stay valid — they're labelled with each licence's
-   `ClientRef`, which moves with the data.
+| | Production | POC |
+|---|---|---|
+| Tenant | ZD Licensing (zdlicensing.com) `ef15f83d-1d72-4f90-9b2a-3b14266ddd25` | Concept Group `ea9e105c-2df6-47ef-a8e3-b4aa1d788423` |
+| Site | `zdlicensing.sharepoint.com/sites/ZD_Licensing` | `conceptcompg.sharepoint.com/sites/ZD_POC` |
+| Web address | `https://app.zdlicensing.com/` | `https://marcusappdev.github.io/ZD_Systems/` |
+| Face service | `zd-face-api-prod` (collections `zd-prod-staff`, `zd-prod-licensees`) | `zd-face-api` (`zd-staff`, `zd-licensees`) |
+| Back-capture reader | stack `zd-reader-prod` | stack `zd-reader` |
+
+Both run from this one repository: `shared/zd-config.js` holds both sites in `ZD_SITES` and picks one
+by the web address. Until the custom domain is live, open production with
+`https://marcusappdev.github.io/ZD_Systems/?env=prod` (remembered on that computer; `?env=auto` goes back).
+Both AWS services stay in the Concept-RPYC-POC account (Sydney) for now. **Never touch DPM's `dpm-reader`.**
+
+Do everything in the ZD Licensing tenant in an **Incognito** window signed in as `admin@zdlicensing.com`;
+PowerShell sign-ins for production use a device code typed into that window.
+
+### P1. PnP app for PowerShell (done 20 Dec 2026)
+`Register-PnPEntraIDAppForInteractiveLogin -ApplicationName "PnP PowerShell (ZD)" -Tenant zdlicensing.onmicrosoft.com -DeviceLogin`
+→ client ID `3cbf3f36-92ac-4c16-aa2a-0cb4f4d813ec`. Check in Entra → **App registrations → PnP PowerShell (ZD) →
+Authentication**: *Allow public client flows* = **Yes** (needed for the device code sign-in).
+
+### P2. SharePoint site and lists
+Run `setup/Setup-ZD-Licensing.ps1` with `$Target = "PROD"` (the default). Site owner `admin@zdlicensing.com`.
+
+### P3. Entra app "ZD Licensing" (SPA) in the ZD Licensing tenant
+As in section 2 above, with **both** redirect URIs: `https://app.zdlicensing.com/` and
+`https://marcusappdev.github.io/ZD_Systems/`. Assignment required = Yes; the plan is Entra ID Free, so users
+are added one by one (no groups). Put its client ID in `ZD_SITES.prod.CLIENT_ID` (by pull request).
+
+### P4. Copy the settings from the POC
+Run `setup/Copy-ZD-Settings.ps1`: card backgrounds (print formats), codes (incl. ShopText) and locations.
+Everything else starts empty — holders, licences, photos, documents, staff, activity log and all shop data
+(the inventory is loaded at go-live).
+
+### P5. Face service `zd-face-api-prod` (CloudShell, Sydney)
+As in section 3, run each command on its own, with these names (the POC's `zd-face-api` is left as it is):
+```
+aws rekognition create-collection --collection-id zd-prod-staff --region ap-southeast-2
+aws rekognition create-collection --collection-id zd-prod-licensees --region ap-southeast-2
+```
+```
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text); echo $ACCOUNT
+```
+```
+aws iam create-role --role-name zd-face-api-prod-role --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+```
+```
+aws iam attach-role-policy --role-name zd-face-api-prod-role --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+```
+```
+aws iam put-role-policy --role-name zd-face-api-prod-role --policy-name zd-prod-rekognition-access --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"rekognition:SearchFacesByImage\",\"rekognition:IndexFaces\",\"rekognition:DeleteFaces\",\"rekognition:ListFaces\"],\"Resource\":[\"arn:aws:rekognition:ap-southeast-2:$ACCOUNT:collection/zd-prod-staff\",\"arn:aws:rekognition:ap-southeast-2:$ACCOUNT:collection/zd-prod-licensees\"]},{\"Effect\":\"Allow\",\"Action\":\"rekognition:DetectFaces\",\"Resource\":\"*\"}]}"
+```
+```
+curl -sSo index.mjs https://raw.githubusercontent.com/marcusappdev/ZD_Systems/main/aws/zd-face-api/index.mjs && zip -q function.zip index.mjs && ls -l function.zip
+```
+Replace `<<CLIENT_ID>>` with the client ID from P3:
+```
+aws lambda create-function --function-name zd-face-api-prod --runtime nodejs22.x --handler index.handler --zip-file fileb://function.zip --role arn:aws:iam::$ACCOUNT:role/zd-face-api-prod-role --timeout 15 --memory-size 256 --region ap-southeast-2 --environment '{"Variables":{"TENANT_ID":"ef15f83d-1d72-4f90-9b2a-3b14266ddd25","CLIENT_ID":"<<CLIENT_ID>>","ADMIN_USERS":"admin@zdlicensing.com,rdolores@zdlicensing.com","STAFF_COLLECTION":"zd-prod-staff","LICENSEE_COLLECTION":"zd-prod-licensees"}}'
+```
+```
+aws lambda create-function-url-config --function-name zd-face-api-prod --auth-type NONE --region ap-southeast-2 --cors '{"AllowOrigins":["https://app.zdlicensing.com","https://marcusappdev.github.io"],"AllowMethods":["POST"],"AllowHeaders":["authorization","content-type"],"MaxAge":86400}'
+```
+```
+aws lambda add-permission --function-name zd-face-api-prod --statement-id FunctionURLAllowPublicAccess --action lambda:InvokeFunctionUrl --principal "*" --function-url-auth-type NONE --region ap-southeast-2
+```
+```
+aws lambda add-permission --function-name zd-face-api-prod --statement-id FunctionURLInvokeAllowPublicAccess --action lambda:InvokeFunction --principal "*" --invoked-via-function-url --region ap-southeast-2
+```
+Test as in section 3 (`--function-name zd-face-api-prod`), then put the URL in `ZD_SITES.prod.FACE_API`.
+After a change to `index.mjs`, update **both** functions (`zd-face-api` and `zd-face-api-prod`).
+
+### P6. Back-capture reader `zd-reader-prod`
+From `aws/zd-reader` in CloudShell (see its README), with the **new stack name**:
+```
+aws cloudformation deploy --region ap-southeast-2 --stack-name zd-reader-prod --template-file zd-reader.yaml --capabilities CAPABILITY_IAM --parameter-overrides TenantId=ef15f83d-1d72-4f90-9b2a-3b14266ddd25 ClientId=<<CLIENT_ID>> "AllowedOrigin=https://app.zdlicensing.com,https://marcusappdev.github.io" ModelId=au.anthropic.claude-haiku-4-5-20251001-v1:0
+```
+Its `ReadUrl` output goes in `ZD_SITES.prod.READ_API`. It shares the account's Bedrock limit and the
+US$20 monthly spend limit with the POC and DPM.
+
+### P7. Web address app.zdlicensing.com
+1. Where zdlicensing.com's DNS is kept, add a **CNAME** record: `app` → `marcusappdev.github.io`.
+2. GitHub → this repository → **Settings → Pages → Custom domain** = `app.zdlicensing.com`, then
+   **Enforce HTTPS** once the certificate is ready.
+3. From then on `marcusappdev.github.io/ZD_Systems/` forwards to `app.zdlicensing.com`, which opens
+   production. The POC is still reachable with `?env=poc`.
+
+### P8. Users and go-live
+- For each person: a Business Standard user in ZD Licensing, add them to the **ZD Licensing** Enterprise app
+  and to the site's **ZD Licensing Office** group. The first Admin to sign in adds the staff on the **Staff** page.
+- Each person enrols their face on first sign-in. On each computer, set the card printer offsets (Settings) and
+  each till's code and shop again — they are kept per computer and per site.
+- Then the shop's *Before go-live* list: Xero tracking category, item import, stock take.
 
 ## How changes are made
 
