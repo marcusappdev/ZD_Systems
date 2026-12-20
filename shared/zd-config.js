@@ -25,7 +25,7 @@ const ZD_SITES = {
     TENANT_ID: "ef15f83d-1d72-4f90-9b2a-3b14266ddd25",       // ZD Licensing (zdlicensing.com)
     SP_HOST:   "zdlicensing.sharepoint.com",
     SITE_PATH: "/sites/ZD_Licensing",
-    FACE_API:  "",                                           // zd-face-api-prod Function URL (not created yet)
+    FACE_API:  "https://tocpbrezoob2rhekzju5r4wex40dwsib.lambda-url.ap-southeast-2.on.aws/",   // zd-face-api-prod (Concept-RPYC-POC account, Sydney)
     READ_API:  ""                                            // zd-reader-prod stack ReadUrl (not created yet)
   },
   poc: {
