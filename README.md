@@ -260,13 +260,14 @@ by the web address. Until the custom domain is live, open production with
 `https://marcusappdev.github.io/ZD_Systems/?env=prod` (remembered on that computer; `?env=auto` goes back).
 Both AWS services stay in the Concept-RPYC-POC account (Sydney) for now. **Never touch DPM's `dpm-reader`.**
 
-Do everything in the ZD Licensing tenant in an **Incognito** window signed in as `admin@zdlicensing.com`;
-PowerShell sign-ins for production use a device code typed into that window.
+Do everything in the ZD Licensing tenant in an **Incognito** window signed in as `admin@zdlicensing.com`.
+PowerShell sign-ins for production open your normal browser: choose **Use another account** and sign in as
+`admin@zdlicensing.com`. (Device-code sign-in is blocked by the tenant's security defaults, error 530035.)
 
 ### P1. PnP app for PowerShell (done 20 Dec 2026)
 `Register-PnPEntraIDAppForInteractiveLogin -ApplicationName "PnP PowerShell (ZD)" -Tenant zdlicensing.onmicrosoft.com -DeviceLogin`
 → client ID `3cbf3f36-92ac-4c16-aa2a-0cb4f4d813ec`. Check in Entra → **App registrations → PnP PowerShell (ZD) →
-Authentication**: *Allow public client flows* = **Yes** (needed for the device code sign-in).
+Authentication**: the redirect URI `http://localhost` must be there (it is by default).
 
 ### P2. SharePoint site and lists
 Run `setup/Setup-ZD-Licensing.ps1` with `$Target = "PROD"` (the default). Site owner `admin@zdlicensing.com`.
